@@ -71,6 +71,13 @@ export interface IntemptConfig {
    */
   agent?: Agent;
   /**
+   * The agent for the flag change stream (`GET /flags/stream`), which holds one socket for as
+   * long as the client is open. Set it when `agent` is capped with `maxSockets`: on the same
+   * agent the stream takes one of those sockets and a cap of 1 queues every request behind it.
+   * Like `agent`, it is used verbatim and is yours to destroy. Defaults to the agent requests use.
+   */
+  streamAgent?: Agent;
+  /**
    * Called once per batch whose delivery finally failed, never per attempt
    * (INT-7444). Delivery problems never reject `track()` and friends; this is
    * where they surface. A listener that throws is caught and logged. Fixed at
@@ -103,6 +110,7 @@ export interface ResolvedConfig {
   maxRequestEvents: number;
   maxConcurrentRequests: number;
   agent?: Agent;
+  streamAgent?: Agent;
   onDeliveryFailure?: (failure: DeliveryFailure) => void;
   onFlagError?: (error: FlagError) => void;
 }

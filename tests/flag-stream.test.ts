@@ -386,4 +386,83 @@ describe('openStream socket', () => {
     handle.close();
     transport.destroy();
   });
+
+  // n2:impact:F1: the stream holds one socket for as long as the client is open, so on a caller
+  // agent capped at maxSockets 1 every POST queued behind it. `streamAgent` takes the stream
+  // off that agent.
+  const streamConfig = (extra: Record<string, unknown>) =>
+    resolveConfig({
+      org: ORG,
+      project: PROJECT,
+      apiKey: API_KEY,
+      host: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+      protocol: 'http',
+      logger: testLogger(),
+      ...extra,
+    });
+  const waitOpen = async (transport: Transport): Promise<StreamHandle> => {
+    let opened = false;
+    const handle = transport.openStream(STREAM_PATH, {
+      onOpen: () => void (opened = true),
+      onMessage: () => {},
+      onClose: () => {},
+    });
+    for (let i = 0; i < 400 && !opened; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(opened).toBe(true);
+    return handle;
+  };
+
+  it('opens the stream on streamAgent, leaving a capped agent free for requests', async () => {
+    const agent = new http.Agent({ maxSockets: 1 });
+    const streamAgent = new http.Agent({ keepAlive: false });
+    const transport = new Transport(
+      streamConfig({ agent, streamAgent }),
+      new ApiKeyCredentials(API_KEY),
+    );
+    const handle = await waitOpen(transport);
+    expect(Object.keys(streamAgent.sockets)).toHaveLength(1);
+    expect(Object.keys(agent.sockets)).toHaveLength(0);
+    handle.close();
+    transport.destroy();
+    agent.destroy();
+    streamAgent.destroy();
+  });
+
+  it('leaves streamAgent for the caller to destroy', async () => {
+    const streamAgent = new http.Agent({ keepAlive: false });
+    const destroy = vi.spyOn(streamAgent, 'destroy');
+    const transport = new Transport(
+      streamConfig({ streamAgent }),
+      new ApiKeyCredentials(API_KEY),
+    );
+    transport.destroy();
+    expect(destroy).not.toHaveBeenCalled();
+    streamAgent.destroy();
+  });
+
+  it('warns once at construction when the caller agent is capped below 2 and no streamAgent is set', () => {
+    const warn = vi.fn();
+    const logger = { ...testLogger(), warn };
+    const agent = new http.Agent({ maxSockets: 1 });
+    new Transport(streamConfig({ agent, logger }), new ApiKeyCredentials(API_KEY));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toContain('streamAgent');
+    agent.destroy();
+  });
+
+  it.each([
+    ['an uncapped agent', { agent: new http.Agent() }],
+    [
+      'a capped agent with a streamAgent',
+      { agent: new http.Agent({ maxSockets: 1 }), streamAgent: new http.Agent() },
+    ],
+    ['no agent', {}],
+  ])('does not warn for %s', (_name, extra) => {
+    const warn = vi.fn();
+    new Transport(
+      streamConfig({ ...extra, logger: { ...testLogger(), warn } }),
+      new ApiKeyCredentials(API_KEY),
+    );
+    expect(warn).not.toHaveBeenCalled();
+  });
 });

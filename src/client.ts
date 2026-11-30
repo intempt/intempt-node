@@ -299,9 +299,15 @@ export class IntemptClient {
         | 'batch'
         | 'keepAlive'
         | 'agent'
+        | 'streamAgent'
         | 'onDeliveryFailure'
       >
-    > & { keepAlive?: never; agent?: never; onDeliveryFailure?: never },
+    > & {
+      keepAlive?: never;
+      agent?: never;
+      streamAgent?: never;
+      onDeliveryFailure?: never;
+    },
   ): void {
     this.#resolved = mergeConfig(this.#resolved, patch);
     this.#transport.setConfig(this.#resolved);

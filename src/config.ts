@@ -157,6 +157,7 @@ export function resolveConfig(config: IntemptConfig): ResolvedConfig {
     maxRequestEvents,
     maxConcurrentRequests,
     ...(config.agent !== undefined ? { agent: config.agent } : {}),
+    ...(config.streamAgent !== undefined ? { streamAgent: config.streamAgent } : {}),
     ...(config.onDeliveryFailure !== undefined
       ? { onDeliveryFailure: config.onDeliveryFailure }
       : {}),
@@ -181,6 +182,7 @@ export function mergeConfig(
       | 'batch'
       | 'keepAlive'
       | 'agent'
+      | 'streamAgent'
       | 'onDeliveryFailure'
     >
   >,
@@ -196,7 +198,7 @@ export function mergeConfig(
         'Pass it to Intempt.init instead.',
     );
   }
-  for (const fixed of ['keepAlive', 'agent'] as const) {
+  for (const fixed of ['keepAlive', 'agent', 'streamAgent'] as const) {
     if ((patch as Record<string, unknown>)[fixed] !== undefined) {
       throw new TypeError(
         `setConfig: "${fixed}" is fixed at construction because the HTTP agents are ` +

@@ -77,6 +77,9 @@ void client.setConfig({ keepAlive: false });
 // @ts-expect-error agent is fixed at construction
 void client.setConfig({ agent: new Agent() });
 
+// @ts-expect-error streamAgent is fixed at construction
+void client.setConfig({ streamAgent: new Agent() });
+
 // `undefined` stays legal on both, and deliberately so: it reads as "leave this
 // one alone", which is what a caller spreading a partial config relies on. An
 // optional `never` permits exactly that and nothing else.

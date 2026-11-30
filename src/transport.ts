@@ -122,6 +122,16 @@ export class Transport {
     if (config.agent) {
       this.#agents = null;
       this.#proxyAgent = null;
+      // The stream holds one socket for as long as the client is open (n2:impact:F1), so a cap
+      // of 1 would queue every request behind it. The agent cannot be cloned without dropping
+      // the caller's TLS and proxy settings, so say so instead of failing silently.
+      if (!config.streamAgent && config.agent.maxSockets < 2) {
+        config.logger.warn(
+          'Intempt: the agent has maxSockets below 2, and the flag stream holds one socket for as ' +
+            'long as the client is open, so requests queue behind it. Raise maxSockets to 2 or ' +
+            'pass streamAgent.',
+        );
+      }
       return;
     }
 
@@ -300,7 +310,10 @@ export class Transport {
   openStream(path: string, handlers: StreamHandlers): StreamHandle {
     const requestLib = this.#config.protocol === 'https' ? https : http;
     const agent: http.Agent =
-      this.#config.agent ?? this.#proxyAgent ?? this.#agents![this.#config.protocol];
+      this.#config.streamAgent ??
+      this.#config.agent ??
+      this.#proxyAgent ??
+      this.#agents![this.#config.protocol];
     const options: http.RequestOptions = {
       host: this.#config.host,
       method: 'GET',

@@ -98,7 +98,7 @@ describe('regression: the config snapshot cannot be used to reach the batcher', 
 });
 
 describe('regression: setConfig cannot pretend to change fixed options', () => {
-  it.each(['keepAlive', 'agent'])('rejects %s instead of ignoring it', (key) => {
+  it.each(['keepAlive', 'agent', 'streamAgent'])('rejects %s instead of ignoring it', (key) => {
     const c = client();
     expect(() =>
       c.setConfig({ [key]: key === 'keepAlive' ? false : {} } as never),

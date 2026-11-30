@@ -52,8 +52,9 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   exposing read in a different `sessionId` (trimmed; blank is none) than the one the entry was recorded
   under asks the server too, so the new session's exposure is recorded; a recorded answer may serve a
   `disableExposure` read in any session. The stream holds one socket of the caller's agent for as
-  long as the client is open, so a `config.agent` capped with `maxSockets` needs at least 2 (the
-  stream is not given a separate agent: that would drop the caller's TLS and proxy settings).
+  long as the client is open, so a `config.agent` capped with `maxSockets` needs at least 2, or a
+  `streamAgent` for the stream (the SDK warns at construction when neither holds). The SDK never
+  builds that second agent itself: cloning would drop the caller's TLS and proxy settings.
 - **Exposure is chosen by route** (F32 hybrid exposure, Beso 2026-11-17). `/flags/evaluate` records
   the exposure on the server, at the moment code reads the flag, so a single read records.
   `/flags/all` publishes nothing: the fetch behind `allFlags()` and a `{ disableExposure: true }`

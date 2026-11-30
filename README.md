@@ -118,6 +118,7 @@ Intempt.init({
   maxRequestEvents: 50, // hard ceiling on events per request
   maxConcurrentRequests: 1, // in-flight requests per trackBatch call
   agent: undefined, // your own https.Agent, for mTLS or a private CA
+  streamAgent: undefined, // optional second agent for the flag stream, see TLS, proxies and private CAs
 });
 ```
 
@@ -126,8 +127,8 @@ Intempt.init({
 API for consent records that identify a person by `profileId`.
 
 Call `setConfig()` to change any of these on a live client, except `org`,
-`project`, `apiKey`, `sourceId`, `batch`, `keepAlive` and `agent`. The last two are
-fixed because the HTTP agents are built once at construction; the type rejects
+`project`, `apiKey`, `sourceId`, `batch`, `keepAlive`, `agent` and `streamAgent`. The last three
+are fixed because the HTTP agents are built once at construction; the type rejects
 them, so it is a compile error rather than a runtime surprise.
 
 ### Identifiers
@@ -389,9 +390,12 @@ Your agent is used verbatim: the SDK creates none of its own and ignores
 `keepAlive`, `HTTPS_PROXY` and `HTTP_PROXY`, so nothing is silently layered over
 your TLS configuration. It is also yours to destroy — `close()` leaves it alone.
 
-The first flag read opens a long-lived `GET /flags/stream` (server-sent events) on this same
-agent, and it holds one socket for as long as the client is open. If you cap the agent with
-`maxSockets`, set it to at least 2: with 1, flag reads and exposures queue behind the stream.
+The first flag read opens a long-lived `GET /flags/stream` (server-sent events), and it holds
+one socket for as long as the client is open. By default it uses your `agent`, so if you cap that
+agent with `maxSockets`, set it to at least 2: with 1, flag reads and exposures queue behind the
+stream, and the SDK logs a warning at construction. To keep the stream off that agent, pass a
+second one as `streamAgent` (same TLS and proxy settings, uncapped). It is used verbatim and is
+yours to destroy, like `agent`.
 
 Match the protocol. An `http.Agent` on an `https` client dials port 80 and the
 request fails; use `https.Agent` unless you set `protocol: 'http'`.
