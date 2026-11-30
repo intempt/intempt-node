@@ -389,6 +389,10 @@ Your agent is used verbatim: the SDK creates none of its own and ignores
 `keepAlive`, `HTTPS_PROXY` and `HTTP_PROXY`, so nothing is silently layered over
 your TLS configuration. It is also yours to destroy — `close()` leaves it alone.
 
+The first flag read opens a long-lived `GET /flags/stream` (server-sent events) on this same
+agent, and it holds one socket for as long as the client is open. If you cap the agent with
+`maxSockets`, set it to at least 2: with 1, flag reads and exposures queue behind the stream.
+
 Match the protocol. An `http.Agent` on an `https` client dials port 80 and the
 request fails; use `https.Agent` unless you set `protocol: 'http'`.
 
