@@ -48,8 +48,10 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   connected, a read is answered from that cache without asking the server, for up to 60 s per key
   and identity; a `flags_changed` event drops the named keys (all of them when `keys` is empty), and
   with the stream down every read asks the server. An answer from `/flags/all` (`disableExposure`)
-  never serves a later exposing read, because only `/flags/evaluate` records the exposure; a
-  recorded answer may serve a `disableExposure` read.
+  never serves a later exposing read, because only `/flags/evaluate` records the exposure, and an
+  exposing read in a different `sessionId` (trimmed; blank is none) than the one the entry was recorded
+  under asks the server too, so the new session's exposure is recorded; a recorded answer may serve a
+  `disableExposure` read in any session.
 - **Exposure is chosen by route** (F32 hybrid exposure, Beso 2026-11-17). `/flags/evaluate` records
   the exposure on the server, at the moment code reads the flag, so a single read records.
   `/flags/all` publishes nothing: the fetch behind `allFlags()` and a `{ disableExposure: true }`

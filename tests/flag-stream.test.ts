@@ -290,6 +290,41 @@ describe('flag cache with a stream', () => {
     await c.close();
   });
 
+  it('a read in another session is not served from the cache, so its exposure is recorded', async () => {
+    const c = flags();
+    const a = { userId: 'u-1', sessionId: 'sess-a' };
+    evaluateAnswers.push(served('blue'), served('blue'));
+    await c.variation('k', a, 'grey');
+    await until(() => sse.length === 1);
+    await new Promise((r) => setTimeout(r, 20));
+    await c.variation('k', a, 'grey');
+    expect(evaluateHits).toBe(2);
+    await c.variation('k', { userId: 'u-1', sessionId: ' sess-a ' }, 'grey');
+    await c.variation('k', a, 'grey');
+    expect(evaluateHits).toBe(2);
+    evaluateAnswers.push(served('blue'));
+    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
+    expect(evaluateHits).toBe(3);
+    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
+    expect(evaluateHits).toBe(3);
+    evaluateAnswers.push(served('blue'));
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(4);
+    await c.variation('k', { userId: 'u-1', sessionId: '   ' }, 'grey');
+    expect(evaluateHits).toBe(4);
+    await c.close();
+  });
+
+  it("a disableExposure read is served from any session's recorded entry", async () => {
+    const c = flags();
+    await prime(c);
+    await c.variation('k', { userId: 'u-1', sessionId: 'other' }, 'grey', {
+      disableExposure: true,
+    });
+    expect(allHits).toBe(0);
+    await c.close();
+  });
+
   it('a recorded read satisfies a later disableExposure read from the cache', async () => {
     const c = flags();
     await prime(c);

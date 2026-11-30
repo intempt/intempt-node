@@ -198,6 +198,16 @@ interface CacheEntry {
   trusted: boolean;
   /** True when `/flags/evaluate` answered, which is the only route that records an exposure. */
   exposed: boolean;
+  /** The trimmed sessionId of the read that stored it; undefined for none. Only an exposed entry is compared. */
+  session: string | undefined;
+}
+
+/** Blank and absent are the same "no session", as on the wire where the platform stores "default". */
+function sessionOf(context: FlagContext): string | undefined {
+  const session = context.sessionId;
+  return typeof session === 'string' && session.trim() !== ''
+    ? session.trim()
+    : undefined;
 }
 
 /**
@@ -311,13 +321,19 @@ export class Flags {
 
   /**
    * An unexposed entry (`/flags/all`) never answers an exposing read: only `/flags/evaluate` records
-   * the exposure, so serving it from here would drop the exposure the caller's read owes.
+   * the exposure, so serving it from here would drop the exposure the caller's read owes. The same
+   * holds for an exposing read in another session: the entry's exposure carries the earlier
+   * session, and the key has no sessionId so that `allFlags()` and the 24 h outage fallback share it.
    */
-  #fresh(id: string, exposing: boolean): RawFlag | undefined {
+  #fresh(
+    id: string,
+    exposing: boolean,
+    session: string | undefined,
+  ): RawFlag | undefined {
     if (!this.#stream.connected) return undefined;
     const entry = this.#cache.get(id);
     if (entry === undefined || !entry.trusted) return undefined;
-    if (exposing && !entry.exposed) return undefined;
+    if (exposing && (!entry.exposed || entry.session !== session)) return undefined;
     if (entry.started < this.#connectedAt || Date.now() - entry.at > FRESH_TTL_MS) {
       return undefined;
     }
@@ -353,7 +369,8 @@ export class Flags {
     this.#stream.start();
     const id = cacheKey(key, context, this.#deps.config().sourceId);
     const exposing = options?.disableExposure !== true;
-    const fresh = this.#fresh(id, exposing);
+    const session = sessionOf(context);
+    const fresh = this.#fresh(id, exposing, session);
     if (fresh !== undefined) return typed(fresh, defaultValue);
 
     const read = { key, stale: false };
@@ -387,7 +404,7 @@ export class Flags {
       // Off, killed or not targeted: forgotten, so an outage cannot serve the old value again.
       this.#cache.delete(id);
     } else {
-      this.#remember(id, key, flag, started, trusted && !read.stale, exposing);
+      this.#remember(id, key, flag, started, trusted && !read.stale, exposing, session);
     }
     return typed(flag, defaultValue);
   }
@@ -400,9 +417,18 @@ export class Flags {
     started: number,
     trusted: boolean,
     exposed: boolean,
+    session: string | undefined,
   ): void {
     this.#cache.delete(id);
-    this.#cache.set(id, { key, flag, at: Date.now(), started, trusted, exposed });
+    this.#cache.set(id, {
+      key,
+      flag,
+      at: Date.now(),
+      started,
+      trusted,
+      exposed,
+      session,
+    });
     if (this.#cache.size > this.#cacheMax) {
       this.#cache.delete(this.#cache.keys().next().value as string);
     }
