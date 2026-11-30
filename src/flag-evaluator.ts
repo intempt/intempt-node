@@ -196,6 +196,8 @@ interface CacheEntry {
   started: number;
   /** False when the stream was down, or dropped the key, while the read was in flight. */
   trusted: boolean;
+  /** True when `/flags/evaluate` answered, which is the only route that records an exposure. */
+  exposed: boolean;
 }
 
 /**
@@ -307,10 +309,15 @@ export class Flags {
     }
   }
 
-  #fresh(id: string): RawFlag | undefined {
+  /**
+   * An unexposed entry (`/flags/all`) never answers an exposing read: only `/flags/evaluate` records
+   * the exposure, so serving it from here would drop the exposure the caller's read owes.
+   */
+  #fresh(id: string, exposing: boolean): RawFlag | undefined {
     if (!this.#stream.connected) return undefined;
     const entry = this.#cache.get(id);
     if (entry === undefined || !entry.trusted) return undefined;
+    if (exposing && !entry.exposed) return undefined;
     if (entry.started < this.#connectedAt || Date.now() - entry.at > FRESH_TTL_MS) {
       return undefined;
     }
@@ -345,7 +352,8 @@ export class Flags {
 
     this.#stream.start();
     const id = cacheKey(key, context, this.#deps.config().sourceId);
-    const fresh = this.#fresh(id);
+    const exposing = options?.disableExposure !== true;
+    const fresh = this.#fresh(id, exposing);
     if (fresh !== undefined) return typed(fresh, defaultValue);
 
     const read = { key, stale: false };
@@ -354,10 +362,9 @@ export class Flags {
     this.#pending.add(read);
     let outcome: { flag?: RawFlag; error?: FlagError };
     try {
-      outcome =
-        options?.disableExposure === true
-          ? await this.#unexposed(context, key)
-          : await this.#evaluate(context, key);
+      outcome = exposing
+        ? await this.#evaluate(context, key)
+        : await this.#unexposed(context, key);
     } finally {
       this.#pending.delete(read);
     }
@@ -380,7 +387,7 @@ export class Flags {
       // Off, killed or not targeted: forgotten, so an outage cannot serve the old value again.
       this.#cache.delete(id);
     } else {
-      this.#remember(id, key, flag, started, trusted && !read.stale);
+      this.#remember(id, key, flag, started, trusted && !read.stale, exposing);
     }
     return typed(flag, defaultValue);
   }
@@ -392,9 +399,10 @@ export class Flags {
     flag: RawFlag,
     started: number,
     trusted: boolean,
+    exposed: boolean,
   ): void {
     this.#cache.delete(id);
-    this.#cache.set(id, { key, flag, at: Date.now(), started, trusted });
+    this.#cache.set(id, { key, flag, at: Date.now(), started, trusted, exposed });
     if (this.#cache.size > this.#cacheMax) {
       this.#cache.delete(this.#cache.keys().next().value as string);
     }

@@ -319,11 +319,22 @@ describe('choose() validation rejects with TypeError', () => {
     await c.close();
   });
 
-  it.each(['bad group', 'a,b', ''])('group %j is rejected', async (group) => {
+  it.each(['bad group', 'a,b', 'é', 'x/y'])(
+    'group %j is sent as given: no evidence the API restricts group names',
+    async (group) => {
+      const sent = capture({ choices: [] });
+      const c = client();
+      await expect(c.choose({ userId: 'u-1' }, { groups: [group] })).resolves.toEqual([]);
+      expect(sent[0]).toMatchObject({ groups: [group] });
+      await c.close();
+    },
+  );
+
+  it('rejects a non-string group entry', async () => {
     const c = client();
-    await expect(c.choose({ userId: 'u-1' }, { groups: [group] })).rejects.toBeInstanceOf(
-      TypeError,
-    );
+    await expect(
+      c.choose({ userId: 'u-1' }, { groups: [1 as never] }),
+    ).rejects.toBeInstanceOf(TypeError);
     await c.close();
   });
 
@@ -368,8 +379,8 @@ describe('choose() messages', () => {
     await expect(c.choose({ userId: 'u' }, { names: ['bad name'] })).rejects.toThrow(
       /^choose: names entries must match .*"bad name"/,
     );
-    await expect(c.choose({ userId: 'u' }, { groups: ['x y'] })).rejects.toThrow(
-      /^choose: groups entries must match .*"x y"/,
+    await expect(c.choose({ userId: 'u' }, { groups: [7 as never] })).rejects.toThrow(
+      /^choose: groups entries must be strings, got 7/,
     );
     await c.close();
   });

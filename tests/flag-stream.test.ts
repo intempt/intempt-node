@@ -4,7 +4,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FlagStream } from '../src/flag-stream';
 import type { StreamHandle, StreamHandlers } from '../src/flag-stream';
 import { IntemptFlags } from '../src/flags';
-import { API_KEY, ORG, PROJECT, testLogger } from './helpers';
+import type { Logger } from '../src';
+import { Transport } from '../src/transport';
+import { ApiKeyCredentials } from '../src/credentials';
+import { resolveConfig } from '../src/config';
+
+// Deliberately NOT importing ./helpers: it loads `nock`, which patches http.ClientRequest at import
+// time, so these loopback sockets would be nock passthroughs and the SSE stream would test the
+// harness (CLAUDE.md, Testing).
+const ORG = 'acme';
+const PROJECT = 'web';
+const API_KEY = 'pfx0123456789abcdef.sec0123456789abcdef';
+const testLogger = (): Logger => ({
+  trace: () => {},
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+});
 
 /**
  * F15 stream half (C2): one SSE connection to `/flags/stream`, reconnect backoff 1 s doubling to
@@ -13,6 +30,7 @@ import { API_KEY, ORG, PROJECT, testLogger } from './helpers';
  */
 const STREAM_PATH = `/v1/${ORG}/projects/${PROJECT}/flags/stream`;
 const EVALUATE_PATH = `/v1/${ORG}/projects/${PROJECT}/flags/evaluate`;
+const ALL_PATH = `/v1/${ORG}/projects/${PROJECT}/flags/all`;
 
 describe('FlagStream reconnect', () => {
   let handlers: StreamHandlers[];
@@ -108,11 +126,13 @@ describe('flag cache with a stream', () => {
   let streamAuth: string | undefined;
   let evaluateAnswers: Array<Record<string, unknown>>;
   let evaluateHits: number;
+  let allHits: number;
 
   beforeEach(async () => {
     sse = [];
     streamHits = 0;
     evaluateHits = 0;
+    allHits = 0;
     evaluateAnswers = [];
     server = http.createServer((req, res) => {
       if (req.method === 'GET' && req.url === STREAM_PATH) {
@@ -134,6 +154,15 @@ describe('flag cache with a stream', () => {
           }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(answer));
+        });
+        return;
+      }
+      if (req.method === 'POST' && req.url === ALL_PATH) {
+        req.resume();
+        req.on('end', () => {
+          allHits++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ flags: [served('blue')] }));
         });
         return;
       }
@@ -243,5 +272,83 @@ describe('flag cache with a stream', () => {
     await until(() => sse[0]!.destroyed || sse[0]!.writableEnded);
     await new Promise((r) => setTimeout(r, 1200));
     expect(streamHits).toBe(1);
+  });
+
+  it('an unexposed read never satisfies a later exposing read, so the exposure is recorded', async () => {
+    const c = flags();
+    const other = { userId: 'u-2' };
+    evaluateAnswers.push(served('blue'));
+    await c.variation('k', ctx, 'grey');
+    await until(() => sse.length === 1);
+    await new Promise((r) => setTimeout(r, 20));
+    await c.variation('k', other, 'grey', { disableExposure: true });
+    await c.variation('k', other, 'grey', { disableExposure: true });
+    expect(allHits).toBe(1);
+    evaluateAnswers.push(served('blue'));
+    await expect(c.variation('k', other, 'grey')).resolves.toBe('blue');
+    expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  it('a recorded read satisfies a later disableExposure read from the cache', async () => {
+    const c = flags();
+    await prime(c);
+    await expect(c.variation('k', ctx, 'grey', { disableExposure: true })).resolves.toBe(
+      'blue',
+    );
+    expect(allHits).toBe(0);
+    await c.close();
+  });
+});
+
+describe('openStream socket', () => {
+  let server: http.Server;
+  let sockets: Array<import('node:net').Socket>;
+
+  beforeEach(async () => {
+    sockets = [];
+    server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': hb\n\n');
+      sockets.push(res.socket!);
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  });
+  afterEach(async () => {
+    for (const s of sockets) s.destroy();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it("does not hold the process open: the client socket is unref'd", async () => {
+    const config = resolveConfig({
+      org: ORG,
+      project: PROJECT,
+      apiKey: API_KEY,
+      host: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+      protocol: 'http',
+      logger: testLogger(),
+    });
+    const transport = new Transport(config, new ApiKeyCredentials(API_KEY));
+    const made: http.ClientRequest[] = [];
+    const real = http.request;
+    const spy = vi.spyOn(http, 'request').mockImplementation(((...args: unknown[]) => {
+      const req = (real as (...a: unknown[]) => http.ClientRequest)(...args);
+      made.push(req);
+      return req;
+    }) as typeof http.request);
+    let opened = false;
+    const handle = transport.openStream(STREAM_PATH, {
+      onOpen: () => void (opened = true),
+      onMessage: () => {},
+      onClose: () => {},
+    });
+    for (let i = 0; i < 400 && !opened; i++) await new Promise((r) => setTimeout(r, 5));
+    spy.mockRestore();
+    expect(opened).toBe(true);
+    const handleOf = (made[0]!.socket as unknown as { _handle: { hasRef(): boolean } })
+      ._handle;
+    expect(handleOf.hasRef()).toBe(false);
+    handle.close();
+    transport.destroy();
   });
 });

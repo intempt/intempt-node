@@ -119,9 +119,17 @@ export class Choose {
         throw new TypeError(`choose: ${field} must be an array of strings`);
       }
       for (const value of values) {
-        if (typeof value !== 'string' || !NAME_PATTERN.test(value)) {
+        // Only experience names are constrained by the API; nothing in this repo shows a group
+        // pattern, and inventing one removes capability (CLAUDE.md: do not be stricter than the API).
+        if (field === 'names') {
+          if (typeof value !== 'string' || !NAME_PATTERN.test(value)) {
+            throw new TypeError(
+              `choose: ${field} entries must match ${NAME_PATTERN.source}, got ${JSON.stringify(value)}`,
+            );
+          }
+        } else if (typeof value !== 'string') {
           throw new TypeError(
-            `choose: ${field} entries must match ${NAME_PATTERN.source}, got ${JSON.stringify(value)}`,
+            `choose: ${field} entries must be strings, got ${JSON.stringify(value)}`,
           );
         }
       }

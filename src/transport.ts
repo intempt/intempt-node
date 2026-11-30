@@ -367,6 +367,9 @@ export class Transport {
       res.on('error', () => finish(true));
     });
     request.on('error', () => finish(true));
+    // A stream that never ends must not keep the process alive: the idle timer is unref'd, the
+    // socket is what would still pin the event loop after one flag read.
+    request.on('socket', (socket) => socket.unref());
     request.end();
     return { close: () => finish(false) };
   }
