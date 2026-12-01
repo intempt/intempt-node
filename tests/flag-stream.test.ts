@@ -1,8 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FlagStream } from '../src/flag-stream';
-import { STREAM_WAIT_MS } from '../src/flag-evaluator';
+import { CONNECT_ATTEMPT_MS, FlagStream } from '../src/flag-stream';
 import type { StreamHandle, StreamHandlers } from '../src/flag-stream';
 import { IntemptFlags } from '../src/flags';
 import type { Logger } from '../src';
@@ -48,7 +47,7 @@ describe('FlagStream reconnect', () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it('retries after 1 s, doubling to a 60 s ceiling', () => {
+  it('retries the first attempt at once, then after 1 s, doubling to a 60 s ceiling', () => {
     const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
     stream.start();
     const waits: number[] = [];
@@ -62,7 +61,7 @@ describe('FlagStream reconnect', () => {
       }
       waits.push(waited);
     }
-    expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+    expect(waits).toEqual([0, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
     stream.close();
   });
 
@@ -70,15 +69,16 @@ describe('FlagStream reconnect', () => {
     const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
     stream.start();
     handlers[0]!.onClose();
-    vi.advanceTimersByTime(1000);
     handlers[1]!.onClose();
-    vi.advanceTimersByTime(2000);
-    handlers[2]!.onOpen();
+    vi.advanceTimersByTime(1000);
     handlers[2]!.onClose();
+    vi.advanceTimersByTime(2000);
+    handlers[3]!.onOpen();
+    handlers[3]!.onClose();
     vi.advanceTimersByTime(999);
-    expect(handlers).toHaveLength(3);
-    vi.advanceTimersByTime(1);
     expect(handlers).toHaveLength(4);
+    vi.advanceTimersByTime(1);
+    expect(handlers).toHaveLength(5);
     stream.close();
   });
 
@@ -140,33 +140,130 @@ describe('FlagStream reconnect', () => {
     stream.close();
   });
 
-  it('firstOpen is released by a failed first attempt, by close(), or by its bound', async () => {
-    const failed = new FlagStream({ open, onChange: () => {}, onState: () => {} });
-    failed.start();
-    const onFail = failed.firstOpen(500)!;
-    handlers[0]!.onClose();
-    await onFail;
-    expect(failed.firstOpen(500)).toBeUndefined();
-    failed.close();
+  // Beso 2026-12-01: a first attempt that fails or has not opened after CONNECT_ATTEMPT_MS is
+  // abandoned for ONE immediate retry, which the read keeps waiting on; a failed retry releases the
+  // read and the stream falls back to the normal backoff.
+  const settled = (p: Promise<void>) => {
+    let done = false;
+    void p.then(() => void (done = true));
+    return () => done;
+  };
 
-    const closed = new FlagStream({ open, onChange: () => {}, onState: () => {} });
-    closed.start();
-    const onClose = closed.firstOpen(500)!;
-    closed.close();
-    await onClose;
-
-    const slow = new FlagStream({ open, onChange: () => {}, onState: () => {} });
-    slow.start();
-    let released = false;
-    const onBound = slow.firstOpen(500)!.then(() => void (released = true));
-    await vi.advanceTimersByTimeAsync(499);
-    expect(released).toBe(false);
+  it('a first attempt not open after 500 ms is abandoned and retried at once; the retry opening releases', async () => {
+    const states: boolean[] = [];
+    const stream = new FlagStream({
+      open,
+      onChange: () => {},
+      onState: (c) => void states.push(c),
+    });
+    stream.start();
+    const done = settled(stream.firstOpen(2_000)!);
+    await vi.advanceTimersByTimeAsync(CONNECT_ATTEMPT_MS - 1);
+    expect(handlers).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
-    await onBound;
-    expect(released).toBe(true);
-    expect(slow.firstOpen(500)).toBeDefined();
-    slow.close();
+    expect(closed).toBe(1);
+    expect(handlers).toHaveLength(2);
+    expect(done()).toBe(false);
+    handlers[0]!.onOpen();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stream.connected).toBe(false);
+    expect(done()).toBe(false);
+    handlers[1]!.onOpen();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done()).toBe(true);
+    expect(states).toEqual([true]);
+    expect(stream.firstOpen(2_000)).toBeUndefined();
+    stream.close();
+  });
+
+  it('a refused first attempt is retried at once; a failed retry releases and backs off 1 s', async () => {
+    const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    stream.start();
+    const done = settled(stream.firstOpen(2_000)!);
+    handlers[0]!.onClose();
+    expect(handlers).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done()).toBe(false);
+    handlers[1]!.onClose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done()).toBe(true);
+    expect(stream.firstOpen(2_000)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(handlers).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(handlers).toHaveLength(3);
+    expect(stream.firstOpen(2_000)).toBeUndefined();
+    handlers[2]!.onClose();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(handlers).toHaveLength(3);
+    stream.close();
+  });
+
+  it('a retry not open after 500 ms is abandoned, releases the read, and backs off 1 s', async () => {
+    const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    stream.start();
+    const done = settled(stream.firstOpen(2_000)!);
+    await vi.advanceTimersByTimeAsync(CONNECT_ATTEMPT_MS);
+    expect(handlers).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(CONNECT_ATTEMPT_MS - 1);
+    expect(done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done()).toBe(true);
+    expect(closed).toBe(2);
+    handlers[1]!.onOpen();
+    expect(stream.connected).toBe(false);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(handlers).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(handlers).toHaveLength(3);
+    expect(stream.firstOpen(2_000)).toBeUndefined();
+    handlers[2]!.onOpen();
+    expect(stream.connected).toBe(true);
+    stream.close();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the read's own bound caps the wait while the stream keeps trying", async () => {
+    const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    stream.start();
+    const done = settled(stream.firstOpen(300)!);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done()).toBe(true);
+    const later = settled(stream.firstOpen(2_000)!);
+    await vi.advanceTimersByTimeAsync(CONNECT_ATTEMPT_MS - 300);
+    expect(handlers).toHaveLength(2);
+    handlers[1]!.onOpen();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(later()).toBe(true);
+    stream.close();
+  });
+
+  it('a later reconnect is never abandoned at 500 ms', async () => {
+    const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    stream.start();
+    handlers[0]!.onOpen();
+    handlers[0]!.onClose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(handlers).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10 * CONNECT_ATTEMPT_MS);
+    expect(closed).toBe(0);
+    expect(handlers).toHaveLength(2);
+    handlers[1]!.onOpen();
+    expect(stream.connected).toBe(true);
+    stream.close();
+  });
+
+  it('close() releases a waiting read and cancels the abandon timer', async () => {
+    const stream = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    stream.start();
+    const done = settled(stream.firstOpen(2_000)!);
+    stream.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(handlers).toHaveLength(1);
   });
 });
 
@@ -180,6 +277,7 @@ describe('flag cache with a stream', () => {
   let allHits: number;
   let streamDelay: number;
   let streamStatus: number;
+  let streamPlan: Array<{ delay?: number; status?: number }>;
   let evaluateDelay: number;
 
   beforeEach(async () => {
@@ -187,6 +285,7 @@ describe('flag cache with a stream', () => {
     streamDelay = 0;
     evaluateDelay = 0;
     streamStatus = 200;
+    streamPlan = [];
     streamHits = 0;
     evaluateHits = 0;
     allHits = 0;
@@ -196,14 +295,16 @@ describe('flag cache with a stream', () => {
         streamHits++;
         streamAuth = req.headers.authorization;
         sse.push(res);
+        const plan = streamPlan.shift() ?? {};
+        const status = plan.status ?? streamStatus;
         setTimeout(() => {
-          if (streamStatus !== 200) {
-            res.writeHead(streamStatus).end();
+          if (status !== 200) {
+            res.writeHead(status).end();
             return;
           }
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
           res.write(': hb\n\n');
-        }, streamDelay);
+        }, plan.delay ?? streamDelay);
         return;
       }
       if (req.method === 'POST' && req.url === EVALUATE_PATH) {
@@ -423,17 +524,46 @@ describe('flag cache with a stream', () => {
     await c.close();
   });
 
-  it('waits at most the bound for a slow stream, then evaluates untrusted', async () => {
+  it('waits for the first attempt and one retry, 500 ms each, then evaluates untrusted', async () => {
     streamDelay = 3_000;
     const c = flags();
     evaluateAnswers.push(served('blue'), served('blue'));
     const began = Date.now();
     await expect(c.variation('k', ctx, 'grey')).resolves.toBe('blue');
     const took = Date.now() - began;
-    expect(took).toBeGreaterThanOrEqual(STREAM_WAIT_MS - 20);
-    expect(took).toBeLessThan(STREAM_WAIT_MS + 400);
+    expect(took).toBeGreaterThanOrEqual(2 * CONNECT_ATTEMPT_MS - 20);
+    expect(took).toBeLessThan(2 * CONNECT_ATTEMPT_MS + 400);
+    expect(streamHits).toBe(2);
     await c.variation('k', ctx, 'grey');
     expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  it('a first connect still pending at 500 ms is replaced by one retry, whose open serves the read', async () => {
+    streamPlan = [{ delay: 3_000 }];
+    const c = flags();
+    evaluateAnswers.push(served('blue'), served('blue'));
+    const began = Date.now();
+    await expect(c.variation('k', ctx, 'grey')).resolves.toBe('blue');
+    const took = Date.now() - began;
+    expect(took).toBeGreaterThanOrEqual(CONNECT_ATTEMPT_MS - 20);
+    expect(took).toBeLessThan(CONNECT_ATTEMPT_MS + 400);
+    expect(streamHits).toBe(2);
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(1);
+    await c.close();
+  });
+
+  it('a refused first connect is retried at once, and the retry serves the read', async () => {
+    streamPlan = [{ status: 503 }];
+    const c = flags();
+    evaluateAnswers.push(served('blue'), served('blue'));
+    const began = Date.now();
+    await c.variation('k', ctx, 'grey');
+    expect(Date.now() - began).toBeLessThan(CONNECT_ATTEMPT_MS / 2);
+    expect(streamHits).toBe(2);
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(1);
     await c.close();
   });
 
@@ -451,24 +581,25 @@ describe('flag cache with a stream', () => {
     evaluateAnswers.push(served('blue'));
     const began = Date.now();
     await c.variation('k', ctx, 'grey');
-    expect(Date.now() - began).toBeLessThan(STREAM_WAIT_MS - 100);
+    expect(Date.now() - began).toBeLessThan(CONNECT_ATTEMPT_MS - 100);
     await c.close();
   });
 
-  it('a refused stream releases the waiting read at once and is not waited for again', async () => {
+  it('a stream refused twice releases the waiting read at once and is not waited for again', async () => {
     streamStatus = 503;
     const c = flags();
     evaluateAnswers.push(served('blue'), served('blue'));
     const began = Date.now();
     await c.variation('k', ctx, 'grey');
-    expect(Date.now() - began).toBeLessThan(STREAM_WAIT_MS / 2);
+    expect(Date.now() - began).toBeLessThan(CONNECT_ATTEMPT_MS / 2);
+    expect(streamHits).toBe(2);
     streamDelay = 3_000;
     streamStatus = 200;
     await new Promise((r) => setTimeout(r, 1_100));
-    expect(streamHits).toBe(2);
+    expect(streamHits).toBe(3);
     const again = Date.now();
     await c.variation('k', ctx, 'grey');
-    expect(Date.now() - again).toBeLessThan(STREAM_WAIT_MS / 2);
+    expect(Date.now() - again).toBeLessThan(CONNECT_ATTEMPT_MS / 2);
     expect(evaluateHits).toBe(2);
     await c.close();
   });
@@ -554,7 +685,7 @@ describe('flag cache with a stream', () => {
     await until(() => sse.length === 1);
     await c.close();
     await read;
-    expect(Date.now() - began).toBeLessThan(STREAM_WAIT_MS / 2);
+    expect(Date.now() - began).toBeLessThan(CONNECT_ATTEMPT_MS / 2);
   });
 });
 

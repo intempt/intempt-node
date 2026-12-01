@@ -4,6 +4,11 @@ export type { StreamHandle, StreamHandlers };
 
 const BACKOFF_START_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
+/**
+ * How long each of the first two connect attempts may take before it is abandoned (Beso
+ * 2026-12-01). The connect measured ~190 ms against staging (flag-stream-cache-F10).
+ */
+export const CONNECT_ATTEMPT_MS = 500;
 
 export interface FlagStreamDeps {
   open(handlers: StreamHandlers): StreamHandle;
@@ -24,8 +29,13 @@ export class FlagStream {
   #delay = BACKOFF_START_MS;
   #connected = false;
   #closed = false;
-  /** Only the first connect attempt is waited for; a reconnect never holds a read. */
+  /**
+   * True until the first attempt, or its one immediate retry, opens or gives up (Beso 2026-12-01).
+   * Only then is a read held; a later reconnect never holds one.
+   */
   #first = true;
+  #retried = false;
+  #attemptTimer: NodeJS.Timeout | undefined;
   #waiters: Array<() => void> = [];
 
   constructor(deps: FlagStreamDeps) {
@@ -52,10 +62,10 @@ export class FlagStream {
   }
 
   /**
-   * While the first connect attempt is in flight: a promise that resolves when it opens, fails or
-   * `ms` pass, whichever is first. Otherwise undefined, so a read never waits on a backoff or a
-   * reconnect. The timer is ref'd on purpose: a script awaiting its first read must not exit
-   * mid-wait just because the stream socket is unref'd.
+   * While the first attempt or its retry is in flight: a promise that resolves when one opens, both
+   * fail, or `ms` pass, whichever is first. Otherwise undefined, so a read never waits on a backoff
+   * or a later reconnect. The timers are ref'd on purpose: a script awaiting its first read must not
+   * exit mid-wait just because the stream socket is unref'd.
    */
   firstOpen(ms: number): Promise<void> | undefined {
     if (!this.#first || this.#handle === undefined) return undefined;
@@ -84,11 +94,34 @@ export class FlagStream {
         if (this.#handle !== handle) return;
         this.#handle = undefined;
         this.#setConnected(false);
-        this.#settle();
+        if (this.#first) {
+          this.#firstFailed();
+          return;
+        }
         this.#schedule();
       },
     });
     this.#handle = handle;
+    if (this.#first) {
+      // Cleared whenever this attempt settles (#firstFailed, #settle), so it only fires on `handle`.
+      this.#attemptTimer = setTimeout(() => {
+        this.#handle = undefined;
+        handle.close();
+        this.#firstFailed();
+      }, CONNECT_ATTEMPT_MS);
+    }
+  }
+
+  /** One immediate retry, no backoff; when that fails too, release the reads and back off. */
+  #firstFailed(): void {
+    clearTimeout(this.#attemptTimer);
+    if (!this.#retried) {
+      this.#retried = true;
+      this.#connect();
+      return;
+    }
+    this.#settle();
+    this.#schedule();
   }
 
   #schedule(): void {
@@ -104,6 +137,7 @@ export class FlagStream {
   /** After `onState`, so a released read starts no earlier than the connection it trusts. */
   #settle(): void {
     this.#first = false;
+    clearTimeout(this.#attemptTimer);
     const waiters = this.#waiters;
     this.#waiters = [];
     for (const release of waiters) release();

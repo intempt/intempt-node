@@ -48,8 +48,11 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   connected, a read is answered from that cache without asking the server, for up to 60 s per key
   and identity; a `flags_changed` event drops the named keys (all of them when `keys` is empty), and
   with the stream down every read asks the server. A read that finds the stream's first connect in
-  flight waits for it, up to 500 ms or `flagTimeout` if shorter, so its answer starts after the open
-  and can be cached (flag-stream-cache-F10); a reconnect is never waited for. An answer from `/flags/all` (`disableExposure`)
+  flight waits for it, so its answer starts after the open and can be cached (flag-stream-cache-F10).
+  An attempt that fails or has not opened after 500 ms is replaced by one immediate retry, also
+  given 500 ms, and the read keeps waiting; the whole wait is capped at `flagTimeout` (Beso
+  2026-12-01). A failed retry releases the read untrusted and the stream backs off as usual; a
+  later reconnect is never waited for. An answer from `/flags/all` (`disableExposure`)
   never serves a later exposing read, because only `/flags/evaluate` records the exposure, and an
   exposing read in a different `sessionId` (trimmed; blank is none) than the one the entry was recorded
   under asks the server too, so the new session's exposure is recorded; a recorded answer may serve a
