@@ -180,10 +180,12 @@ describe('flag cache with a stream', () => {
   let allHits: number;
   let streamDelay: number;
   let streamStatus: number;
+  let evaluateDelay: number;
 
   beforeEach(async () => {
     sse = [];
     streamDelay = 0;
+    evaluateDelay = 0;
     streamStatus = 200;
     streamHits = 0;
     evaluateHits = 0;
@@ -209,12 +211,14 @@ describe('flag cache with a stream', () => {
         req.on('end', () => {
           evaluateHits++;
           const answer = evaluateAnswers.shift();
-          if (answer === undefined) {
-            res.writeHead(503).end('{}');
-            return;
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(answer));
+          setTimeout(() => {
+            if (answer === undefined) {
+              res.writeHead(503).end('{}');
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(answer));
+          }, evaluateDelay);
         });
         return;
       }
@@ -465,6 +469,78 @@ describe('flag cache with a stream', () => {
     const again = Date.now();
     await c.variation('k', ctx, 'grey');
     expect(Date.now() - again).toBeLessThan(STREAM_WAIT_MS / 2);
+    expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  // The guards below were exercised only by the first-read race before F10; each is the case where
+  // an answer must not be served as fresh even though the stream is connected when it is read.
+  it('an answer from before a reconnect is not fresh: changes while down were missed', async () => {
+    const c = flags();
+    await prime(c);
+    sse[0]!.destroy();
+    await until(() => sse.length === 2);
+    await new Promise((r) => setTimeout(r, 30));
+    evaluateAnswers.push(served('green'));
+    await expect(c.variation('k', ctx, 'grey')).resolves.toBe('green');
+    expect(evaluateHits).toBe(2);
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  it('an answer is fresh for 60 s, not longer', async () => {
+    const c = flags();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    await prime(c);
+    clock.mockReturnValue(now + 60_000);
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(1);
+    clock.mockReturnValue(now + 60_001);
+    evaluateAnswers.push(served('blue'));
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(2);
+    clock.mockRestore();
+    await c.close();
+  });
+
+  it.each([
+    ['a flags_changed naming the key', () => event({ reason: 'change', keys: ['k'] })],
+    ['a flags_changed with keys []', () => event({ reason: 'change', keys: [] })],
+    ['the stream dropping', () => sse[0]!.destroy()],
+  ])('an answer in flight during %s is not cached', async (name, during) => {
+    const c = flags();
+    await prime(c);
+    event({ reason: 'change', keys: ['k'] });
+    await new Promise((r) => setTimeout(r, 30));
+    evaluateDelay = 60;
+    evaluateAnswers.push(served('blue'));
+    const read = c.variation('k', ctx, 'grey');
+    await until(() => evaluateHits === 2);
+    during();
+    await read;
+    evaluateDelay = 0;
+    await until(() => sse.length === (name === 'the stream dropping' ? 2 : 1));
+    await new Promise((r) => setTimeout(r, 30));
+    evaluateAnswers.push(served('blue'));
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(3);
+    await c.close();
+  });
+
+  it('an answer in flight for another key survives a flags_changed for a different key', async () => {
+    const c = flags();
+    await prime(c);
+    event({ reason: 'change', keys: ['k'] });
+    await new Promise((r) => setTimeout(r, 30));
+    evaluateDelay = 60;
+    evaluateAnswers.push(served('blue'));
+    const read = c.variation('k', ctx, 'grey');
+    await until(() => evaluateHits === 2);
+    event({ reason: 'change', keys: ['other'] });
+    await read;
+    await c.variation('k', ctx, 'grey');
     expect(evaluateHits).toBe(2);
     await c.close();
   });
