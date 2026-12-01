@@ -84,6 +84,12 @@ export class Batcher {
   /** Events at the head of the queue that the current send is carrying; 0 when idle. */
   #inFlight = 0;
   /**
+   * Bumped by `discard()`. A send that was in flight across it ends its drain without settling:
+   * settling would splice events captured after the discard off the new queue, and carrying on
+   * would send them from a flush started before the opt-out.
+   */
+  #generation = 0;
+  /**
    * Set while the `beforeExit` drain runs. There is no next flush at exit, so a batch that would
    * be kept is dropped instead: keeping it ends the drain, the loop empties, `beforeExit` fires
    * again and the process never exits (the removed circuit breaker used to cap this).
@@ -199,8 +205,10 @@ export class Batcher {
       // await stay queued instead of being cleared out from under the send.
       const batch = this.#queue.slice(0, this.#batchSize);
       this.#inFlight = batch.length;
+      const generation = this.#generation;
       const outcome = await this.#attempt(batch);
       this.#inFlight = 0;
+      if (generation !== this.#generation) return;
 
       if (outcome.ok) {
         this.#settle(batch);
@@ -307,6 +315,17 @@ export class Batcher {
       clearTimeout(this.#timer);
       this.#timer = undefined;
     }
+  }
+
+  /** Drops every buffered event without sending or reporting it (optOut, SDK-API-CONTRACT). */
+  discard(): number {
+    const count = this.#queue.length;
+    this.#queue = [];
+    this.#transportReported.clear();
+    this.#held = false;
+    this.#clearTimer();
+    this.#generation++;
+    return count;
   }
 
   /** Number of events still buffered. */

@@ -139,3 +139,44 @@ describe('consent path is separate from track', () => {
     scope.done();
   });
 });
+
+describe('optOut discards the buffer at once (SDK-API-CONTRACT optOut, Beso 2026-12-01)', () => {
+  // An optIn before the next flush used to send the events captured before optOut: the send-time
+  // gate only ran at flush, and by then the caller had opted back in.
+  it('does not send pre-optOut events after an optIn before the flush', async () => {
+    const c = client({
+      batch: { size: 100, flushMs: 10_000, maxQueue: 100, flushOnExit: false },
+    });
+    await c.track('captured-before-optout', { userId: 'u1' });
+
+    c.optOut();
+    expect(c.buffered).toBe(0);
+
+    c.optIn();
+    await expect(c.flush()).resolves.toEqual({ sent: 0, failed: 0 });
+    expect(nock.pendingMocks()).toEqual([]);
+    await c.close();
+  });
+
+  it('keeps events captured after optIn', async () => {
+    const c = client({
+      batch: { size: 100, flushMs: 10_000, maxQueue: 100, flushOnExit: false },
+    });
+    await c.track('before', { userId: 'u1' });
+    c.optOut();
+    c.optIn();
+    const scope = nock(ORIGIN)
+      .post(
+        TRACK_PATH,
+        (body: { track: { payload: { eventTitle?: string }[] }[] }) =>
+          JSON.stringify(body).includes('"after"') &&
+          !JSON.stringify(body).includes('"before"'),
+      )
+      .reply(200, '');
+    await c.track('after', { userId: 'u1' });
+
+    await expect(c.flush()).resolves.toEqual({ sent: 1, failed: 0 });
+    expect(scope.isDone()).toBe(true);
+    await c.close();
+  });
+});

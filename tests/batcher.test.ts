@@ -180,3 +180,33 @@ describe('batcher: exit hook', () => {
     expect(process.listenerCount('beforeExit')).toBe(before + 1);
   });
 });
+
+describe('batcher: discard during a send', () => {
+  it('does not settle the in-flight slice off events captured after the discard', async () => {
+    const c = client({
+      batch: { size: 100, flushMs: 10_000, maxQueue: 100, flushOnExit: false },
+    });
+    nock(ORIGIN).post(TRACK_PATH).delay(50).reply(200, '');
+    await c.track('in-flight', { userId: 'u1' });
+    const first = c.flush();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    c.optOut();
+    c.optIn();
+    await c.track('after', { userId: 'u1' });
+    await first;
+    expect(c.buffered).toBe(1);
+
+    const bodies: string[] = [];
+    nock(ORIGIN)
+      .post(TRACK_PATH, (body: WireBody) => {
+        bodies.push(JSON.stringify(body));
+        return true;
+      })
+      .reply(200, '');
+    await c.flush();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain('after');
+    await c.close();
+  });
+});

@@ -237,6 +237,9 @@ export class IntemptClient {
   /**
    * Resolves immediately.
    *
+   * @deprecated Nothing to wait for; removed in the next major (Beso, 2026-12-01). The flag stream
+   * connects on the first read, which waits for it.
+   *
    * Present so the cross-SDK surface is the same everywhere, and so a caller porting from an SDK
    * that polls a local flag store does not have to remove the call. Evaluation here is remote: each
    * `variation()` is a request, so there is no local state to wait for. It is deliberately not a
@@ -266,6 +269,12 @@ export class IntemptClient {
    */
   optOut(): void {
     this.#optedIn = false;
+    const discarded = this.#batcher?.discard() ?? 0;
+    if (discarded > 0) {
+      this.#resolved.logger.warn(
+        `[intempt] opted out; discarding ${discarded} buffered event(s) rather than sending`,
+      );
+    }
   }
 
   isOptedIn(): boolean {
