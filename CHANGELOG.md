@@ -57,6 +57,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   429 or 408, or an unparseable answer, the last value served for that key and identity in the
   last 24 h is returned with `reason: 'cached'` (at most 10,000 entries per client). A 400, 401,
   403 or 404 never falls back; an unserved answer or a 404 forgets the entry.
+- The first flag read of a client waits for the change stream it opens, up to 500 ms or
+  `flagTimeout` if shorter, before asking the server (flag-stream-cache-F10). Its answer was never
+  cached because it started before the stream connected, so the next read asked the server again.
+  A reconnect is never waited for; a stream that is slow, refused or closed releases the read,
+  which then goes ahead uncached as before.
 - `intempt-nodejs-sdk/flags`: a flags-only entry (`IntemptFlags.init`) that loads the flag module
   and the shared core only, never the batcher, ingest or consent.
 

@@ -24,6 +24,9 @@ export class FlagStream {
   #delay = BACKOFF_START_MS;
   #connected = false;
   #closed = false;
+  /** Only the first connect attempt is waited for; a reconnect never holds a read. */
+  #first = true;
+  #waiters: Array<() => void> = [];
 
   constructor(deps: FlagStreamDeps) {
     this.#deps = deps;
@@ -45,6 +48,24 @@ export class FlagStream {
     this.#handle?.close();
     this.#handle = undefined;
     this.#setConnected(false);
+    this.#settle();
+  }
+
+  /**
+   * While the first connect attempt is in flight: a promise that resolves when it opens, fails or
+   * `ms` pass, whichever is first. Otherwise undefined, so a read never waits on a backoff or a
+   * reconnect. The timer is ref'd on purpose: a script awaiting its first read must not exit
+   * mid-wait just because the stream socket is unref'd.
+   */
+  firstOpen(ms: number): Promise<void> | undefined {
+    if (!this.#first || this.#handle === undefined) return undefined;
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.#waiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
   }
 
   #connect(): void {
@@ -53,6 +74,7 @@ export class FlagStream {
         if (this.#handle !== handle) return;
         this.#delay = BACKOFF_START_MS;
         this.#setConnected(true);
+        this.#settle();
       },
       onMessage: (event, data) => {
         if (this.#handle !== handle || event !== 'flags_changed') return;
@@ -62,6 +84,7 @@ export class FlagStream {
         if (this.#handle !== handle) return;
         this.#handle = undefined;
         this.#setConnected(false);
+        this.#settle();
         this.#schedule();
       },
     });
@@ -76,6 +99,14 @@ export class FlagStream {
     }, this.#delay);
     this.#timer.unref();
     this.#delay = Math.min(this.#delay * 2, BACKOFF_MAX_MS);
+  }
+
+  /** After `onState`, so a released read starts no earlier than the connection it trusts. */
+  #settle(): void {
+    this.#first = false;
+    const waiters = this.#waiters;
+    this.#waiters = [];
+    for (const release of waiters) release();
   }
 
   #setConnected(connected: boolean): void {

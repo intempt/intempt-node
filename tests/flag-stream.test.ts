@@ -2,6 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FlagStream } from '../src/flag-stream';
+import { STREAM_WAIT_MS } from '../src/flag-evaluator';
 import type { StreamHandle, StreamHandlers } from '../src/flag-stream';
 import { IntemptFlags } from '../src/flags';
 import type { Logger } from '../src';
@@ -117,6 +118,56 @@ describe('FlagStream reconnect', () => {
     expect(seen).toEqual([['a', 'b'], [], []]);
     stream.close();
   });
+
+  it('firstOpen waits only on the first attempt, and resolves after the state change', async () => {
+    const order: string[] = [];
+    const stream = new FlagStream({
+      open,
+      onChange: () => {},
+      onState: (c) => void order.push(`state:${c}`),
+    });
+    expect(stream.firstOpen(500)).toBeUndefined();
+    stream.start();
+    const waiting = stream.firstOpen(500)!.then(() => void order.push('released'));
+    handlers[0]!.onOpen();
+    await waiting;
+    expect(order).toEqual(['state:true', 'released']);
+    expect(stream.firstOpen(500)).toBeUndefined();
+    handlers[0]!.onClose();
+    vi.advanceTimersByTime(1000);
+    expect(handlers).toHaveLength(2);
+    expect(stream.firstOpen(500)).toBeUndefined();
+    stream.close();
+  });
+
+  it('firstOpen is released by a failed first attempt, by close(), or by its bound', async () => {
+    const failed = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    failed.start();
+    const onFail = failed.firstOpen(500)!;
+    handlers[0]!.onClose();
+    await onFail;
+    expect(failed.firstOpen(500)).toBeUndefined();
+    failed.close();
+
+    const closed = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    closed.start();
+    const onClose = closed.firstOpen(500)!;
+    closed.close();
+    await onClose;
+
+    const slow = new FlagStream({ open, onChange: () => {}, onState: () => {} });
+    slow.start();
+    let released = false;
+    const onBound = slow.firstOpen(500)!.then(() => void (released = true));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(released).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await onBound;
+    expect(released).toBe(true);
+    expect(slow.firstOpen(500)).toBeDefined();
+    slow.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('flag cache with a stream', () => {
@@ -127,9 +178,13 @@ describe('flag cache with a stream', () => {
   let evaluateAnswers: Array<Record<string, unknown>>;
   let evaluateHits: number;
   let allHits: number;
+  let streamDelay: number;
+  let streamStatus: number;
 
   beforeEach(async () => {
     sse = [];
+    streamDelay = 0;
+    streamStatus = 200;
     streamHits = 0;
     evaluateHits = 0;
     allHits = 0;
@@ -138,9 +193,15 @@ describe('flag cache with a stream', () => {
       if (req.method === 'GET' && req.url === STREAM_PATH) {
         streamHits++;
         streamAuth = req.headers.authorization;
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.write(': hb\n\n');
         sse.push(res);
+        setTimeout(() => {
+          if (streamStatus !== 200) {
+            res.writeHead(streamStatus).end();
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(': hb\n\n');
+        }, streamDelay);
         return;
       }
       if (req.method === 'POST' && req.url === EVALUATE_PATH) {
@@ -199,14 +260,12 @@ describe('flag cache with a stream', () => {
     for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
     expect(cond()).toBe(true);
   };
-  /** The first read starts the stream and is not trusted; the second, made while connected, is cached. */
+  /** The first read waits for the stream it starts, so its answer is trusted and the second is cached. */
   const prime = async (c: ReturnType<typeof flags>) => {
-    evaluateAnswers.push(served('blue'), served('blue'));
+    evaluateAnswers.push(served('blue'));
     await c.variation('k', ctx, 'grey');
-    await until(() => sse.length === 1);
-    await new Promise((r) => setTimeout(r, 20));
     await c.variation('k', ctx, 'grey');
-    expect(evaluateHits).toBe(2);
+    expect(evaluateHits).toBe(1);
   };
   const event = (data: unknown) =>
     sse[0]!.write(`event: flags_changed\ndata: ${JSON.stringify(data)}\n\n`);
@@ -216,7 +275,7 @@ describe('flag cache with a stream', () => {
     await prime(c);
     await expect(c.variation('k', ctx, 'grey')).resolves.toBe('blue');
     await expect(c.variation('k', ctx, 'grey')).resolves.toBe('blue');
-    expect(evaluateHits).toBe(2);
+    expect(evaluateHits).toBe(1);
     expect(streamHits).toBe(1);
     expect(streamAuth).toMatch(/^Basic /);
     await c.close();
@@ -232,7 +291,7 @@ describe('flag cache with a stream', () => {
       value: 'grey',
       reason: 'killed',
     });
-    expect(evaluateHits).toBe(3);
+    expect(evaluateHits).toBe(2);
     await c.close();
   });
 
@@ -242,12 +301,12 @@ describe('flag cache with a stream', () => {
     event({ reason: 'change', keys: ['other'] });
     await new Promise((r) => setTimeout(r, 30));
     await c.variation('k', ctx, 'grey');
-    expect(evaluateHits).toBe(2);
+    expect(evaluateHits).toBe(1);
     evaluateAnswers.push(served('green'));
     event({ reason: 'change', keys: [] });
     await new Promise((r) => setTimeout(r, 30));
     await expect(c.variation('k', ctx, 'grey')).resolves.toBe('green');
-    expect(evaluateHits).toBe(3);
+    expect(evaluateHits).toBe(2);
     await c.close();
   });
 
@@ -293,25 +352,23 @@ describe('flag cache with a stream', () => {
   it('a read in another session is not served from the cache, so its exposure is recorded', async () => {
     const c = flags();
     const a = { userId: 'u-1', sessionId: 'sess-a' };
-    evaluateAnswers.push(served('blue'), served('blue'));
+    evaluateAnswers.push(served('blue'));
     await c.variation('k', a, 'grey');
-    await until(() => sse.length === 1);
-    await new Promise((r) => setTimeout(r, 20));
     await c.variation('k', a, 'grey');
-    expect(evaluateHits).toBe(2);
+    expect(evaluateHits).toBe(1);
     await c.variation('k', { userId: 'u-1', sessionId: ' sess-a ' }, 'grey');
     await c.variation('k', a, 'grey');
+    expect(evaluateHits).toBe(1);
+    evaluateAnswers.push(served('blue'));
+    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
+    expect(evaluateHits).toBe(2);
+    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
     expect(evaluateHits).toBe(2);
     evaluateAnswers.push(served('blue'));
-    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
-    expect(evaluateHits).toBe(3);
-    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
-    expect(evaluateHits).toBe(3);
-    evaluateAnswers.push(served('blue'));
     await c.variation('k', ctx, 'grey');
-    expect(evaluateHits).toBe(4);
+    expect(evaluateHits).toBe(3);
     await c.variation('k', { userId: 'u-1', sessionId: '   ' }, 'grey');
-    expect(evaluateHits).toBe(4);
+    expect(evaluateHits).toBe(3);
     await c.close();
   });
 
@@ -333,6 +390,95 @@ describe('flag cache with a stream', () => {
     );
     expect(allHits).toBe(0);
     await c.close();
+  });
+  // flag-stream-cache-F10 (batch mcp-1796071786-90): the first read of a fresh client captured
+  // "not connected" before the lazy stream opened, so its answer was never trusted and the next
+  // read evaluated again (3 evaluates for sess-A, sess-A, sess-B where a warm stream made 2).
+  it('a read made while the stream first connects waits for it, so the next read is cached', async () => {
+    streamDelay = 50;
+    const c = flags();
+    const a = { userId: 'u-1', sessionId: 'sess-a' };
+    evaluateAnswers.push(served('blue'), served('blue'));
+    await expect(c.variation('k', a, 'grey')).resolves.toBe('blue');
+    await expect(c.variation('k', a, 'grey')).resolves.toBe('blue');
+    expect(evaluateHits).toBe(1);
+    await c.variation('k', { userId: 'u-1', sessionId: 'sess-b' }, 'grey');
+    expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  it('reads that race the first connect all wait for the same open', async () => {
+    streamDelay = 50;
+    const c = flags();
+    evaluateAnswers.push(served('blue'), served('blue'));
+    await Promise.all([c.variation('k', ctx, 'grey'), c.variation('k', ctx, 'grey')]);
+    expect(evaluateHits).toBe(2);
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(2);
+    expect(streamHits).toBe(1);
+    await c.close();
+  });
+
+  it('waits at most the bound for a slow stream, then evaluates untrusted', async () => {
+    streamDelay = 3_000;
+    const c = flags();
+    evaluateAnswers.push(served('blue'), served('blue'));
+    const began = Date.now();
+    await expect(c.variation('k', ctx, 'grey')).resolves.toBe('blue');
+    const took = Date.now() - began;
+    expect(took).toBeGreaterThanOrEqual(STREAM_WAIT_MS - 20);
+    expect(took).toBeLessThan(STREAM_WAIT_MS + 400);
+    await c.variation('k', ctx, 'grey');
+    expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  it('caps the wait at flagTimeout when that is shorter', async () => {
+    streamDelay = 3_000;
+    const c = IntemptFlags.init({
+      org: ORG,
+      project: PROJECT,
+      apiKey: API_KEY,
+      host: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+      protocol: 'http',
+      logger: testLogger(),
+      flagTimeout: 100,
+    });
+    evaluateAnswers.push(served('blue'));
+    const began = Date.now();
+    await c.variation('k', ctx, 'grey');
+    expect(Date.now() - began).toBeLessThan(STREAM_WAIT_MS - 100);
+    await c.close();
+  });
+
+  it('a refused stream releases the waiting read at once and is not waited for again', async () => {
+    streamStatus = 503;
+    const c = flags();
+    evaluateAnswers.push(served('blue'), served('blue'));
+    const began = Date.now();
+    await c.variation('k', ctx, 'grey');
+    expect(Date.now() - began).toBeLessThan(STREAM_WAIT_MS / 2);
+    streamDelay = 3_000;
+    streamStatus = 200;
+    await new Promise((r) => setTimeout(r, 1_100));
+    expect(streamHits).toBe(2);
+    const again = Date.now();
+    await c.variation('k', ctx, 'grey');
+    expect(Date.now() - again).toBeLessThan(STREAM_WAIT_MS / 2);
+    expect(evaluateHits).toBe(2);
+    await c.close();
+  });
+
+  it('close() releases a read waiting on the first connect', async () => {
+    streamDelay = 3_000;
+    const c = flags();
+    evaluateAnswers.push(served('blue'));
+    const began = Date.now();
+    const read = c.variation('k', ctx, 'grey');
+    await until(() => sse.length === 1);
+    await c.close();
+    await read;
+    expect(Date.now() - began).toBeLessThan(STREAM_WAIT_MS / 2);
   });
 });
 

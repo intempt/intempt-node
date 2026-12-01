@@ -219,6 +219,14 @@ function sessionOf(context: FlagContext): string | undefined {
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const FRESH_TTL_MS = 60 * 1000;
 export const CACHE_MAX = 10_000;
+/**
+ * How long a read that finds the stream's first connect in flight waits for it (capped at
+ * `flagTimeout`). A read that starts before the stream opens cannot be trusted as fresh, since a
+ * change between its answer and the subscription would be missed; waiting lets it start after the
+ * open. The connect measured ~190 ms against staging (flag-stream-cache-F10); past the bound the
+ * read goes ahead untrusted, as it would without a stream.
+ */
+export const STREAM_WAIT_MS = 500;
 
 /**
  * Failures the service may recover from. Not a 400/404 (the request or the flag is wrong, and a
@@ -367,6 +375,10 @@ export class Flags {
     }
 
     this.#stream.start();
+    const opening = this.#stream.firstOpen(
+      Math.min(STREAM_WAIT_MS, this.#deps.config().flagTimeout),
+    );
+    if (opening !== undefined) await opening;
     const id = cacheKey(key, context, this.#deps.config().sourceId);
     const exposing = options?.disableExposure !== true;
     const session = sessionOf(context);

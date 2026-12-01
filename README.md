@@ -391,7 +391,8 @@ Your agent is used verbatim: the SDK creates none of its own and ignores
 your TLS configuration. It is also yours to destroy — `close()` leaves it alone.
 
 The first flag read opens a long-lived `GET /flags/stream` (server-sent events), and it holds
-one socket for as long as the client is open. By default it uses your `agent`, so if you cap that
+one socket for as long as the client is open. That read waits up to 500 ms (`flagTimeout` if
+shorter) for the stream to open, so its answer can be cached; past that it goes ahead uncached. By default it uses your `agent`, so if you cap that
 agent with `maxSockets`, set it to at least 2: with 1, flag reads and exposures queue behind the
 stream, and the SDK logs a warning at construction. To keep the stream off that agent, pass a
 second one as `streamAgent` (same TLS and proxy settings, uncapped). It is used verbatim and is
