@@ -1,6 +1,7 @@
 export { Intempt, IntemptClient } from './client';
 export { IntemptApiError } from './transport';
 export { ApiKeyCredentials } from './credentials';
+export { SourceTokenCredentials } from './source-token';
 export { COMMERCE_EVENTS } from './ecommerce';
 export { IDENTIFY_EVENT } from './ingest';
 export { LIB_NAME, LIB_VERSION } from './stamp';
