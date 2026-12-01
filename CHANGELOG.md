@@ -16,6 +16,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`optOut()` discards the buffered events at once** (SDK-API-CONTRACT optOut). Before, they were
+  dropped only at send, so an `optIn()` before the next flush still sent events captured before the
+  `optOut()`. A batch already being sent is dropped by the send-time gate.
 - **Flags are read from the flag routes** (F32/F33). `variation`, `variationDetail` and the typed
   calls send one key to `POST /flags/evaluate`; `allFlags` and a `disableExposure` read go to
   `POST /flags/all`, which records no exposure. Flags are never read through
@@ -35,6 +38,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `FlagContext.sessionId` is sent to `/flags/evaluate` and `/flags/expose`, so the flag's exposure
   records the session as an experience's does (Beso 2026-11-26). It is never an identifier, and
   `/flags/all` gets none.
+
+### Deprecated
+
+- **`waitForInitialization()`** does nothing (there is nothing to load); removed in the next major.
 
 ### Added
 
