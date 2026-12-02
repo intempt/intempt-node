@@ -20,7 +20,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           source_branch: staging
           target_branch: main
-          title: 'Merge Staging into Main'
+          title: 'release: merge staging into main'
           body: 'Automatically created pull request to merge changes from staging into main.'
           reviewer: ${{ vars.REVIEWERS }}
           assignee: ${{ vars.REVIEWERS }}
