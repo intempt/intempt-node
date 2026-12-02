@@ -16,7 +16,13 @@
 
 import { Agent } from 'node:http';
 import { Intempt, SDK } from '../src';
-import type { FlagError, FlagErrorKind, FlagReason, TrackOptions } from '../src';
+import type {
+  FlagError,
+  FlagErrorCode,
+  FlagErrorKind,
+  FlagReason,
+  TrackOptions,
+} from '../src';
 
 const client = Intempt.init({
   org: 'o',
@@ -71,6 +77,9 @@ void client.setConfig({ keepAlive: false });
 // @ts-expect-error agent is fixed at construction
 void client.setConfig({ agent: new Agent() });
 
+// @ts-expect-error streamAgent is fixed at construction
+void client.setConfig({ streamAgent: new Agent() });
+
 // `undefined` stays legal on both, and deliberately so: it reads as "leave this
 // one alone", which is what a caller spreading a partial config relies on. An
 // optional `never` permits exactly that and nothing else.
@@ -109,9 +118,16 @@ async function detailIsTyped(): Promise<void> {
   const value: boolean = detail.value;
   const reason: FlagReason = detail.reason;
   const kind: FlagErrorKind | undefined = detail.error?.kind;
-  // @ts-expect-error a reason the SDK never produces is not part of the union
-  const invented: FlagReason = 'unknown';
-  void [value, reason, kind, invented];
+  // F6: the server's reason is passed through, so the type is open to reasons added later.
+  const future: FlagReason = 'some_future_reason';
+  const variationId: number | undefined = detail.variationId;
+  const valueType: string | undefined = detail.valueType;
+  const code: FlagErrorCode | undefined = detail.errorCode;
+  // @ts-expect-error an error code outside the OpenFeature set is not part of the union
+  const badCode: FlagErrorCode = 'WRONG_TYPE';
+  // F30 #4: jsonVariation takes any JSON value as its default, arrays and scalars included.
+  const list: string[] = await client.jsonVariation('k', { userId: 'u1' }, ['a']);
+  void [value, reason, kind, future, variationId, valueType, code, badCode, list];
 }
 void detailIsTyped;
 
@@ -124,3 +140,22 @@ Intempt.init({ org: 'o', project: 'p', apiKey: 'a.b', onFlagError: (e: string) =
 void client.variation('k', { userId: 'u1' }, false, { disableExposure: true });
 // @ts-expect-error disableExposure is not an identifier
 void client.variation('k', { userId: 'u1', disableExposure: true }, false);
+
+// ---- choose() has its own context: userId or profileId, never accountId (choose-api) ----
+
+import type { Choice, ChooseContext, ChooseOptions } from '../src';
+
+const chosen: Promise<Choice[]> = client.choose(
+  { userId: 'u1', sessionId: 's1' },
+  { names: ['n'], groups: ['g'], disableExposure: true },
+);
+const variantId: Promise<number | undefined> = chosen.then((c) => c[0]?.variantId);
+const choiceContext: ChooseContext = { profileId: 'p1' };
+const choiceOptions: ChooseOptions = {};
+void [variantId, choiceContext, choiceOptions];
+// @ts-expect-error accountId is not an identifier choose-api accepts
+void client.choose({ userId: 'u1', accountId: 'a1' });
+// @ts-expect-error names is an array
+void client.choose({ userId: 'u1' }, { names: 'n' });
+// @ts-expect-error a context is required
+void client.choose();

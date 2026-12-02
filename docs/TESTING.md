@@ -2,12 +2,16 @@
 
 ## Gates, as CI actually runs them
 
-| Gate     | Command                                                      |
-| -------- | ------------------------------------------------------------ |
-| Tests    | `npm run test:coverage`                                      |
-| Mutation | `npm run test:mutation` — **Stryker, thresholds.break = 85** |
+| Gate     | Command                                                                       |
+| -------- | ----------------------------------------------------------------------------- |
+| Tests    | `npm run test:coverage`                                                       |
+| Mutation | `npm run test:mutation` — **Stryker, thresholds.break = 85**, on demand only. |
 
-**The mutation gate is the real bar, not coverage.** Coverage says a line executed; mutation says an
+The mutation job no longer runs on a pull request or a push to main: it was killed with SIGKILL on
+the runner and produced no score. Start it by hand from Actions (Run workflow), or run
+`npm run test:mutation` in a disposable checkout. The 85 threshold is unchanged.
+
+**The mutation score is the real bar, not coverage.** Coverage says a line executed; mutation says an
 assertion would have noticed if that line were wrong. A test asserting a value that was already true
 before the code ran executes the line and kills no mutant.
 

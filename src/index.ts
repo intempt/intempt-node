@@ -8,10 +8,12 @@ export type {
   FlagContext,
   FlagDetail,
   FlagError,
+  FlagErrorCode,
   FlagErrorKind,
   FlagReason,
   VariationOptions,
-} from './flags';
+} from './flag-evaluator';
+export type { Choice, ChooseContext, ChooseOptions } from './choose';
 export type { DeliveryFailure } from './delivery';
 export type { FlushResult } from './batcher';
 

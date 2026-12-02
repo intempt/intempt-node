@@ -3,6 +3,76 @@
 All notable changes to this package are documented here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`allFlags` reports exposure on first read** (F32 hybrid exposure). The map `allFlags` returns
+  sends `POST /flags/expose {identification, key, variationId}` the first time each served key is
+  read from it, once per key per map, so a page that prefetches 12 flags and reads one records one
+  exposure. Fire-and-forget, bounded by `flagTimeout`; a failure is logged once and never throws or
+  delays the read. `Object.keys` and `in` record nothing; spreading, `Object.entries` or
+  `JSON.stringify` read every value and so expose every served key.
+
+### Changed
+
+- **`optOut()` discards the buffered events at once** (SDK-API-CONTRACT optOut). Before, they were
+  dropped only at send, so an `optIn()` before the next flush still sent events captured before the
+  `optOut()`. A batch already being sent is dropped by the send-time gate.
+- **Flags are read from the flag routes** (F32/F33). `variation`, `variationDetail` and the typed
+  calls send one key to `POST /flags/evaluate`; `allFlags` and a `disableExposure` read go to
+  `POST /flags/all`, which records no exposure. Flags are never read through
+  `/optimization/choose-api` any more, so a key that names an API experiment or personalization
+  rather than a flag now returns the caller's default (404 from `/flags/evaluate`). Read those
+  with the new `choose()`.
+- The four 1.x `chooseExperimentsBy*` / `choosePersonalizationsBy*` helpers still throw, but their
+  message now points at `choose(context, { names | groups })` (and `variation()` for flags)
+  instead of `variation()` alone.
+- **No flag read throws** (S11). An empty or invalid key, a context the service cannot resolve
+  and a missing default used to throw a `TypeError`; they now return the default with
+  `reason: 'error'` and `errorCode` `FLAG_NOT_FOUND`, `TARGETING_KEY_MISSING` or `GENERAL`
+  (missing default: `undefined`), with one warning per key. `allFlags` returns `{}` instead of
+  throwing. A 404 is `FLAG_NOT_FOUND`, any other failure `GENERAL`.
+- Flag reads time out after `flagTimeout`, 2 s by default (new option, also on `setConfig`);
+  tracking keeps `timeout` (10 s).
+- `FlagContext.sessionId` is sent to `/flags/evaluate` and `/flags/expose`, so the flag's exposure
+  records the session as an experience's does (Beso 2026-11-26). It is never an identifier, and
+  `/flags/all` gets none.
+
+### Deprecated
+
+- **`waitForInitialization()`** does nothing (there is nothing to load); removed in the next major.
+
+### Added
+
+- `choose(context, { names, groups, disableExposure })` reads experiments and personalizations
+  from `POST /optimization/choose-api` and resolves `Choice[]` (`name`, `group`, `body`, plus
+  `experienceId`, `variantId` and `reason` when the server sends them). It resolves `[]` and logs
+  once when the service cannot answer; it rejects with `TypeError` for a context with no usable
+  identity or a name outside `[a-zA-Z0-9_-]`. Passing neither `names` nor `groups` evaluates and
+  exposes every eligible API experience: always pass one.
+- `variationDetail` carries the server's answer (F6): `reason` passed through unmapped
+  (`targeted`, `not_targeted`, `not_in_rollout`, `off`, `not_client_side`, ...), plus
+  `variationId` and `valueType` when sent. `FlagReason` is now open to reasons added later. An
+  answer without a reason still reads `off`.
+- Typed reads check the type (F30): the expected type is the default's type, checked against the
+  server's `valueType` when sent, else the JavaScript type. A mismatch returns the default with
+  `reason: 'error'` and `errorCode: 'TYPE_MISMATCH'` in `variationDetail`. This also applies to
+  `variation`/`variationDetail` with a boolean, string, number or object default; a `null` default
+  expects no type. `jsonVariation` accepts any JSON value, arrays and scalars included.
+- Last-known value on failure (F15): when a flag read times out, cannot connect, gets a 5xx,
+  429 or 408, or an unparseable answer, the last value served for that key and identity in the
+  last 24 h is returned with `reason: 'cached'` (at most 10,000 entries per client). A 400, 401,
+  403 or 404 never falls back; an unserved answer or a 404 forgets the entry.
+- The first flag read of a client waits for the change stream it opens before asking the server
+  (flag-stream-cache-F10). Its answer was never cached because it started before the stream
+  connected, so the next read asked the server again. A connect attempt that is refused or has not
+  opened after 500 ms is replaced by one immediate retry, also given 500 ms; the whole wait never
+  exceeds `flagTimeout`. If the retry fails too, the read goes ahead uncached as before and the
+  stream reconnects on its usual 1 s to 60 s backoff. Later reconnects are never waited for.
+- `intempt-nodejs-sdk/flags`: a flags-only entry (`IntemptFlags.init`) that loads the flag module
+  and the shared core only, never the batcher, ingest or consent.
+
 ## [4.1.0] - unreleased
 
 ### Added

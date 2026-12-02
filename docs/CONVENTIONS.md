@@ -16,11 +16,15 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 
 ## The rules that come from the contract
 
-- **A caller asks for a KEY, never a mode.** There is no `flagVariation` / `experimentVariation`
-  split. The platform resolves whether a key is an experiment, a personalization or a flag; its
-  serving query filters on channel and status and never on mode. A method name that encodes the
-  mode forces an integrator to know the answer before they can ask the question, and grows
-  combinatorially with every mode added.
+- **Flags are read from the flag routes, never from choose-api** (F32/F33, Beso 2026-11-17/20).
+  `variation()` and the typed calls send one key to `POST /flags/evaluate`; `allFlags()` and a
+  `{ disableExposure: true }` read go to `POST /flags/all`. `choose()` serves experiments and
+  personalizations over choose-api (one method; the four 1.x choose methods stay removed and their
+  error points at `choose()`). An experiment key on `/flags/evaluate` is a 404 and returns the
+  caller's default. The evaluator lives in `src/flag-evaluator.ts` (internal) and the
+  public entry in `src/flags.ts`, published alone as `intempt-nodejs-sdk/flags`. Both import only
+  the shared core (config, credentials, transport, utils, types);
+  `tests/flags-standalone.test.ts` runs the entry with tracking deleted.
 - **`defaultValue` is REQUIRED, everywhere, and is never optional.** It is what a caller receives on
   a network failure, a timeout, an unknown key or a malformed response. A flag SDK that throws when
   the service is unreachable takes the application down with it, which is the opposite of what a
@@ -31,29 +35,42 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 - **`variationDetail` reports a failure, not a cause** (INT-7454, CONTRACT-R2 §S3). A read that
   failed returns the default with `reason: 'error'` and a `FlagError`
   `{key, kind: auth|bad_request|server|timeout|network|parse, status?}`, which also reaches the
-  `onFlagError` hook. 408 is `timeout` and 429 is `server`, as in php. An answered read is `off`
-  whether or not a value was served: the serving response sends no reason, so "off" and "not
-  targeted" cannot be told apart and the SDK does not guess (INT-7457). A 401/403 is logged at
+  `onFlagError` hook. 408 is `timeout` and 429 is `server`, as in php. An answered read carries the
+  server's `reason` (passed through unmapped, F6), `variationId` and `valueType`; an older server
+  that sends no reason reads `off`. A 401/403 is logged at
   error once per client, naming the key prefix and sourceId, and at debug after.
-- **On a request path, every read names its keys. `allFlags()` exists, and it is a hazard.** On this
-  endpoint an evaluation _is_ an exposure: `POST /optimization/choose-api` publishes a Kafka event
-  per experience it evaluates, and omitting `names` makes it evaluate every experience the person is
-  eligible for. So a read-everything call marks one person exposed to every running server
-  experiment in the project — inflating each denominator uniformly, which shows up as an experiment
-  that stopped detecting rather than one that broke — and, for a `once` display, spends their
-  display budget on keys nobody rendered, after which `variation()` on those keys returns the
-  caller's default permanently. `allFlags()` sends `exposure: false`, and a single read takes
-  `{ disableExposure: true }` for a read that shows nothing (INT-7456, CONTRACT-R2 §S4). Absent,
-  the field means "record", so a default read is unchanged. **The field takes effect only once
-  audience-service honours it**; today the service ignores unknown fields and records anyway. The
-  SDK keeps no `allFlags` result and serves no read from one, so there is no exposure dedupe to do.
-
-  `allFlags()` is nevertheless part of this SDK's surface, by ruling (Beso, 2026-09-01): php,
-  python, swift, java and reactnative all ship it, and a method that exists in five SDKs and not the
-  sixth is its own defect — a customer switching languages should not find the surface changed
-  underneath them. It is documented as a hazard rather than withheld. **Use it to enumerate — a
-  debug endpoint, an admin view, a one-off audit. Two keys on a request path is two `variation()`
-  calls, not one `allFlags()`.**
+- **Last-known value on failure and a 60 s cache** (F15; Beso 2026-11-18). When a read fails with a
+  timeout, a network error, a 5xx, 429 or 408, or an unparseable answer, the last value served for
+  that key and identity (source + profile, else user) is returned with `reason: 'cached'`, for up to
+  24 h; at most 10,000 entries per client, oldest dropped. A 400, 401/403 or 404 never falls back,
+  and an answer that serves nothing (off, killed, not targeted) or a 404 forgets the entry.
+  While the change stream (`src/flag-stream.ts`, `GET /flags/stream`, opened by the first read) is
+  connected, a read is answered from that cache without asking the server, for up to 60 s per key
+  and identity; a `flags_changed` event drops the named keys (all of them when `keys` is empty), and
+  with the stream down every read asks the server. A read that finds the stream's first connect in
+  flight waits for it, so its answer starts after the open and can be cached (flag-stream-cache-F10).
+  An attempt that fails or has not opened after 500 ms is replaced by one immediate retry, also
+  given 500 ms, and the read keeps waiting; the whole wait is capped at `flagTimeout` (Beso
+  2026-12-01). A failed retry releases the read untrusted and the stream backs off as usual; a
+  later reconnect is never waited for. An answer from `/flags/all` (`disableExposure`)
+  never serves a later exposing read, because only `/flags/evaluate` records the exposure, and an
+  exposing read in a different `sessionId` (trimmed; blank is none) than the one the entry was recorded
+  under asks the server too, so the new session's exposure is recorded; a recorded answer may serve a
+  `disableExposure` read in any session. The stream holds one socket of the caller's agent for as
+  long as the client is open, so a `config.agent` capped with `maxSockets` needs at least 2, or a
+  `streamAgent` for the stream (the SDK warns at construction when neither holds). The SDK never
+  builds that second agent itself: cloning would drop the caller's TLS and proxy settings.
+- **Exposure is chosen by route** (F32 hybrid exposure, Beso 2026-11-17). `/flags/evaluate` records
+  the exposure on the server, at the moment code reads the flag, so a single read records.
+  `/flags/all` publishes nothing: the fetch behind `allFlags()` and a `{ disableExposure: true }`
+  read (sent as `/flags/all` with that one key) never mark anyone exposed. Neither route has an
+  `exposure` field. The map `allFlags()` returns reports exposure on read instead: the first
+  property read of each served key sends `POST /flags/expose {identification, key, variationId}`
+  once for that map (same identification as evaluate, the variationId the server assigned).
+  Fire-and-forget, bounded by `flagTimeout`, never throws, never delays the read, never reaches
+  `onFlagError`. A key served nothing or without a variationId sends nothing. The server dedupes per
+  visitor + flag + variation and answers 202 with nothing published for a shipped/off flag (D3,
+  D14). A `disableExposure` read keeps no set and never exposes.
 
 - **`profileId` outranks `userId`, and callers must be told so.** The platform resolves a PROFILE
   entity keyed on `profileId` whenever it is non-blank and only falls through to `userId` when it is
@@ -67,9 +84,13 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 - **Evaluation is REMOTE only.** No local rule engine, no flag store to poll, and no hashing
   utility: the server buckets, so no second implementation can disagree with it. `check-no-local-bucketing.mjs`
   enforces this in CI and a new bucketing helper will fail the build.
-- **A validation mistake throws; a service problem does not.** A blank key or a missing default is a
-  programming error the caller can fix, so it fails loudly at the call site. A 5xx is a runtime
-  condition to absorb.
+- **No flag read throws** (S11, Beso 2026-11-18). A caller mistake returns the default with
+  `reason: 'error'` and an OpenFeature code, and logs one warning per key so a typo stays visible:
+  an empty or invalid key is `FLAG_NOT_FOUND` (as is a 404 from `/flags/evaluate`), a context the
+  service cannot resolve is `TARGETING_KEY_MISSING`, a missing default resolves `undefined` with
+  `GENERAL`. A service failure is `GENERAL` and also reaches `onFlagError`. Only a closed client
+  still rejects: that is a lifecycle error, not a flag read. Flag reads time out after
+  `flagTimeout` (2 s by default, the same in every SDK); tracking keeps its 10 s `timeout`.
 
 ## Errors
 

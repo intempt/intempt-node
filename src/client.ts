@@ -8,8 +8,10 @@ import { Ingest } from './ingest';
 import { Consent } from './consent';
 import { Ecommerce } from './ecommerce';
 import { Recommend } from './recommend';
-import { Flags } from './flags';
-import type { FlagContext, FlagDetail, VariationOptions } from './flags';
+import { Choose } from './choose';
+import type { Choice, ChooseContext, ChooseOptions } from './choose';
+import { Flags } from './flag-evaluator';
+import type { FlagContext, FlagDetail, VariationOptions } from './flag-evaluator';
 import type {
   GroupOptions,
   IdentifyOptions,
@@ -32,6 +34,7 @@ export class IntemptClient {
   readonly ecommerce: Ecommerce;
   readonly #recommend: Recommend;
   readonly #flags: Flags;
+  readonly #choose: Choose;
 
   constructor(config: IntemptConfig) {
     this.#resolved = resolveConfig(config);
@@ -78,6 +81,7 @@ export class IntemptClient {
       config: configRef,
       keyPrefix: credentials.prefix,
     });
+    this.#choose = new Choose({ transport: this.#transport, config: configRef });
   }
 
   // ---- ingest, lifted to the top level so the common calls stay short ----
@@ -118,9 +122,7 @@ export class IntemptClient {
   /**
    * Product recommendations from a feed.
    *
-   * Experiments and personalizations are deliberately absent: they resolve a
-   * web experience against a page, and are served by the browser SDK. A server
-   * has no page to modify.
+   * Experiments and personalizations are read with `choose()`.
    */
   async recommend(options: RecommendOptions): Promise<unknown> {
     // Gated like every other method. It was the one public call with no check,
@@ -136,13 +138,25 @@ export class IntemptClient {
     return this.#recommend.fetch(options);
   }
 
+  // ---- experiments and personalizations ----
+
+  /**
+   * The experiments and personalizations served to this person on the `api` channel, from
+   * `/optimization/choose-api`. Pass `names` and/or `groups`: with neither, every eligible API
+   * experience is evaluated and exposed. Resolves `[]` when the service cannot answer; rejects
+   * only for a closed client, a context with no usable identity or a malformed name.
+   */
+  async choose(context: ChooseContext, options?: ChooseOptions): Promise<Choice[]> {
+    this.#assertOpen();
+    return this.#choose.choose(context, options);
+  }
+
   // ---- flags ----
 
   /**
-   * The value assigned to this person for `key`, or `defaultValue` if the service did not answer.
-   *
-   * Ask for a key, never a mode. Whether the key names an experiment, a personalization or a flag
-   * is the platform's business - its serving query filters on channel and status and never on mode.
+   * The value of flag `key` for this person, or `defaultValue` if none was served or the read failed.
+   * Reads `/flags/evaluate`, which records the exposure; experiments and personalizations are read
+   * with `choose()`.
    */
   async variation<T>(
     key: string,
@@ -155,9 +169,9 @@ export class IntemptClient {
   }
 
   /**
-   * The value plus why it was returned (INT-7454). `reason` is `'error'`, with `error` set, when the
-   * read failed and `defaultValue` came back; otherwise it is `'off'` whether or not a value was
-   * served, because the platform sends no reason to tell "off" from "not targeted" (INT-7457).
+   * The value plus why it was returned (INT-7454, F6): the server's `reason`, `variationId` and
+   * `valueType` when it sent them, or `reason: 'error'` with `error` set when the read failed and
+   * `defaultValue` came back.
    */
   async variationDetail<T>(
     key: string,
@@ -175,10 +189,8 @@ export class IntemptClient {
     defaultValue: boolean,
     options?: VariationOptions,
   ): Promise<boolean> {
-    const value = await this.variation<unknown>(key, context, defaultValue, options);
-    // A served value of the wrong type is a misconfiguration, not something to coerce: `!!"false"`
-    // is true, and a silent coercion would be indistinguishable from a correct answer.
-    return typeof value === 'boolean' ? value : defaultValue;
+    this.#assertOpen();
+    return this.#flags.bool(key, context, defaultValue, options);
   }
 
   async stringVariation(
@@ -187,8 +199,8 @@ export class IntemptClient {
     defaultValue: string,
     options?: VariationOptions,
   ): Promise<string> {
-    const value = await this.variation<unknown>(key, context, defaultValue, options);
-    return typeof value === 'string' ? value : defaultValue;
+    this.#assertOpen();
+    return this.#flags.string(key, context, defaultValue, options);
   }
 
   async numberVariation(
@@ -197,34 +209,25 @@ export class IntemptClient {
     defaultValue: number,
     options?: VariationOptions,
   ): Promise<number> {
-    const value = await this.variation<unknown>(key, context, defaultValue, options);
-    return typeof value === 'number' && Number.isFinite(value) ? value : defaultValue;
+    this.#assertOpen();
+    return this.#flags.number(key, context, defaultValue, options);
   }
 
-  async jsonVariation<T extends object>(
+  async jsonVariation<T = unknown>(
     key: string,
     context: FlagContext,
     defaultValue: T,
     options?: VariationOptions,
   ): Promise<T> {
-    const value = await this.variation<unknown>(key, context, defaultValue, options);
-    return value !== null && typeof value === 'object' ? (value as T) : defaultValue;
+    this.#assertOpen();
+    return this.#flags.json(key, context, defaultValue, options);
   }
 
   /**
-   * Every key assigned to this person, in one call.
-   *
-   * ⚠ **Not for a request path.** It names no keys, so the service evaluates every experience the
-   * person is eligible for — and on this endpoint an evaluation is an **exposure**. That inflates
-   * the denominator of every running server experiment with people who saw nothing, and spends the
-   * `once` display budget for keys nobody rendered, after which `variation()` on those keys returns
-   * your default forever. Two keys on a request path is two `variation()` calls, not one
-   * `allFlags()`. Use this to enumerate: a debug endpoint, an admin view, a one-off audit.
-   *
-   * It sends `exposure: false` (INT-7456), which takes effect once audience-service honours the
-   * field; until then the service ignores it and the costs above still apply.
-   *
-   * See `docs/CONVENTIONS.md` for the full trace and the platform change that would make it safe.
+   * Every flag served to this person, in one call, from `/flags/all`, which publishes no exposure.
+   * The first read of each served key from the returned map reports that exposure to
+   * `/flags/expose` in the background, once per key per map (F32); `Object.keys` and `in` do not.
+   * A flag that was not served is absent from the map.
    */
   async allFlags(context: FlagContext): Promise<Record<string, unknown>> {
     this.#assertOpen();
@@ -233,6 +236,9 @@ export class IntemptClient {
 
   /**
    * Resolves immediately.
+   *
+   * @deprecated Nothing to wait for; removed in the next major (Beso, 2026-12-01). The flag stream
+   * connects on the first read, which waits for it.
    *
    * Present so the cross-SDK surface is the same everywhere, and so a caller porting from an SDK
    * that polls a local flag store does not have to remove the call. Evaluation here is remote: each
@@ -263,6 +269,12 @@ export class IntemptClient {
    */
   optOut(): void {
     this.#optedIn = false;
+    const discarded = this.#batcher?.discard() ?? 0;
+    if (discarded > 0) {
+      this.#resolved.logger.warn(
+        `[intempt] opted out; discarding ${discarded} buffered event(s) rather than sending`,
+      );
+    }
   }
 
   isOptedIn(): boolean {
@@ -296,9 +308,15 @@ export class IntemptClient {
         | 'batch'
         | 'keepAlive'
         | 'agent'
+        | 'streamAgent'
         | 'onDeliveryFailure'
       >
-    > & { keepAlive?: never; agent?: never; onDeliveryFailure?: never },
+    > & {
+      keepAlive?: never;
+      agent?: never;
+      streamAgent?: never;
+      onDeliveryFailure?: never;
+    },
   ): void {
     this.#resolved = mergeConfig(this.#resolved, patch);
     this.#transport.setConfig(this.#resolved);
@@ -355,6 +373,7 @@ export class IntemptClient {
     if (this.#closed) return { sent: 0, failed: 0 };
     const result = this.#batcher ? await this.#batcher.close() : { sent: 0, failed: 0 };
     this.#closed = true;
+    this.#flags.close();
     this.#transport.destroy();
     return result;
   }

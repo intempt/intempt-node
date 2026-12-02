@@ -145,7 +145,7 @@ describe('setConfig boundaries', () => {
     // The second half of the sentence is the actionable half; without it the
     // error says "no" and not "do this instead".
     const c = client();
-    for (const field of ['keepAlive', 'agent'] as const) {
+    for (const field of ['keepAlive', 'agent', 'streamAgent'] as const) {
       expect(() => c.setConfig({ [field]: true } as never)).toThrow(
         new RegExp(
           `setConfig: "${field}" is fixed at construction because the HTTP agents are ` +

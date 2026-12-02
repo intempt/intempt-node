@@ -15,6 +15,19 @@ import type { ApiKeyCredentials } from './credentials';
 import type { ResolvedConfig } from './types';
 import { LIB_HEADER, LIB_NAME, LIB_VERSION } from './stamp';
 
+/** Three missed 15 s heartbeats (contract C2): the stream is treated as dead and reopened. */
+export const STREAM_IDLE_MS = 45_000;
+
+export interface StreamHandlers {
+  onOpen(): void;
+  onMessage(event: string, data: string): void;
+  onClose(): void;
+}
+
+export interface StreamHandle {
+  close(): void;
+}
+
 /** A non-2xx response, or a transport failure with no response at all. */
 export class IntemptApiError extends Error {
   readonly status?: number;
@@ -109,6 +122,16 @@ export class Transport {
     if (config.agent) {
       this.#agents = null;
       this.#proxyAgent = null;
+      // The stream holds one socket for as long as the client is open (n2:impact:F1), so a cap
+      // of 1 would queue every request behind it. The agent cannot be cloned without dropping
+      // the caller's TLS and proxy settings, so say so instead of failing silently.
+      if (!config.streamAgent && config.agent.maxSockets < 2) {
+        config.logger.warn(
+          'Intempt: the agent has maxSockets below 2, and the flag stream holds one socket for as ' +
+            'long as the client is open, so requests queue behind it. Raise maxSockets to 2 or ' +
+            'pass streamAgent.',
+        );
+      }
       return;
     }
 
@@ -132,7 +155,12 @@ export class Transport {
     return `${path}/v1/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}${suffix}`;
   }
 
-  async post<T = unknown>(path: string, body: unknown): Promise<TransportResponse<T>> {
+  /** `timeout` overrides the client-wide one for this request: flag reads use `flagTimeout`. */
+  async post<T = unknown>(
+    path: string,
+    body: unknown,
+    { timeout = this.#config.timeout }: { timeout?: number } = {},
+  ): Promise<TransportResponse<T>> {
     const payload = Buffer.from(JSON.stringify(body), 'utf8');
     const requestLib = this.#config.protocol === 'https' ? https : http;
     // Always defined: #agents is only null when config.agent was supplied, and a
@@ -149,7 +177,7 @@ export class Transport {
       method: 'POST',
       path,
       agent,
-      timeout: this.#config.timeout,
+      timeout,
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': payload.byteLength,
@@ -231,7 +259,7 @@ export class Transport {
       request.on('timeout', () => {
         request.destroy(
           new IntemptApiError(
-            `Intempt API request timed out after ${this.#config.timeout}ms`,
+            `Intempt API request timed out after ${options.timeout}ms`,
             { timedOut: true },
           ),
         );
@@ -272,6 +300,91 @@ export class Transport {
       request.write(payload);
       request.end();
     });
+  }
+
+  /**
+   * A long-lived GET read as server-sent events. `onClose` fires exactly once, for a refused
+   * status, a socket error, an idle stream (no bytes, heartbeat comments included, for
+   * STREAM_IDLE_MS) or the server ending it; `close()` ends it without firing `onClose`.
+   */
+  openStream(path: string, handlers: StreamHandlers): StreamHandle {
+    const requestLib = this.#config.protocol === 'https' ? https : http;
+    const agent: http.Agent =
+      this.#config.streamAgent ??
+      this.#config.agent ??
+      this.#proxyAgent ??
+      this.#agents![this.#config.protocol];
+    const options: http.RequestOptions = {
+      host: this.#config.host,
+      method: 'GET',
+      path,
+      agent,
+      headers: {
+        Accept: 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Authorization: this.#credentials.toAuthorizationHeader(),
+        [LIB_HEADER]: `${LIB_NAME}/${LIB_VERSION}`,
+      },
+    };
+    if (this.#config.port !== undefined) {
+      options.port = this.#config.port;
+    }
+
+    let finished = false;
+    let idle: NodeJS.Timeout | undefined;
+    const finish = (notify: boolean): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(idle);
+      request.destroy();
+      if (notify) handlers.onClose();
+    };
+    const armIdle = (): void => {
+      clearTimeout(idle);
+      idle = setTimeout(() => finish(true), STREAM_IDLE_MS);
+      idle.unref();
+    };
+
+    const request = requestLib.request(options, (res) => {
+      if (res.statusCode !== 200) {
+        this.#config.logger.debug(`[intempt] flag stream refused with ${res.statusCode}`);
+        res.resume();
+        finish(true);
+        return;
+      }
+      res.setEncoding('utf8');
+      armIdle();
+      handlers.onOpen();
+      let buffer = '';
+      let event = '';
+      let data: string[] = [];
+      res.on('data', (chunk: string) => {
+        armIdle();
+        buffer += chunk;
+        let at: number;
+        while ((at = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, at).replace(/\r$/, '');
+          buffer = buffer.slice(at + 1);
+          if (line === '') {
+            if (data.length > 0) handlers.onMessage(event || 'message', data.join('\n'));
+            event = '';
+            data = [];
+          } else if (line.startsWith('event:')) {
+            event = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            data.push(line.slice(5).replace(/^ /, ''));
+          }
+        }
+      });
+      res.on('end', () => finish(true));
+      res.on('error', () => finish(true));
+    });
+    request.on('error', () => finish(true));
+    // A stream that never ends must not keep the process alive: the idle timer is unref'd, the
+    // socket is what would still pin the event loop after one flag read.
+    request.on('socket', (socket) => socket.unref());
+    request.end();
+    return { close: () => finish(false) };
   }
 
   /** Releases keep-alive sockets so a process can exit promptly. */

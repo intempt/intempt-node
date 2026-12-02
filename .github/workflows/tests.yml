@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -91,8 +92,13 @@ jobs:
   # Deliberately its own job on a single Node version. Coverage says which lines
   # ran; mutation says whether the assertions would notice if those lines were
   # wrong. Running it across the matrix would triple the time for no extra signal.
+  #
+  # Manual only (Actions, Run workflow). On the pull_request run the job was killed
+  # with SIGKILL at about 5 minutes and then stalled, with no score (Beso 2026-12-01), so it
+  # no longer gates a PR. The 85 break threshold in stryker.config.json is unchanged.
   mutation:
     name: Mutation score
+    if: github.event_name == 'workflow_dispatch'
     runs-on: intempt-ubuntu-github-runner
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

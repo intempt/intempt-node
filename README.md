@@ -108,6 +108,7 @@ Intempt.init({
   protocol: 'https',
   path: '', // prefix before /v1, for a gateway
   timeout: 10_000,
+  flagTimeout: 2_000, // flag reads only; tracking uses timeout
   keepAlive: true,
 
   logger: console, // needs trace/debug/info/warn/error
@@ -117,6 +118,7 @@ Intempt.init({
   maxRequestEvents: 50, // hard ceiling on events per request
   maxConcurrentRequests: 1, // in-flight requests per trackBatch call
   agent: undefined, // your own https.Agent, for mTLS or a private CA
+  streamAgent: undefined, // optional second agent for the flag stream, see TLS, proxies and private CAs
 });
 ```
 
@@ -125,8 +127,8 @@ Intempt.init({
 API for consent records that identify a person by `profileId`.
 
 Call `setConfig()` to change any of these on a live client, except `org`,
-`project`, `apiKey`, `sourceId`, `batch`, `keepAlive` and `agent`. The last two are
-fixed because the HTTP agents are built once at construction; the type rejects
+`project`, `apiKey`, `sourceId`, `batch`, `keepAlive`, `agent` and `streamAgent`. The last three
+are fixed because the HTTP agents are built once at construction; the type rejects
 them, so it is a compile error rather than a runtime surprise.
 
 ### Identifiers
@@ -249,16 +251,54 @@ The feeds API identifies an entity by an `{id, type}` pair rather than by
 `type: 'account'`. That is why the two are mutually exclusive here, unlike on the
 tracking calls.
 
-### Why there are no experiments or personalizations
+### Feature flags
 
-They resolve a **web experience against a page**, and are served by the browser
-SDK, [intempt-js](https://github.com/intempt/intempt-js). A server has no page to
-modify, so `/optimization/choose-api` is not part of this surface.
+```ts
+const on = await intempt.boolVariation('new_checkout', { userId: 'u1' }, false);
+```
 
-The 1.x `chooseExperimentsBy*` and `choosePersonalizationsBy*` helpers throw a
-message pointing at the browser SDK rather than returning an empty array: `[]`
-reads as "no variant assigned" and would silently disable a caller's experiment
-instead of telling them where it moved.
+Each read sends one key to `POST /flags/evaluate`, which records the exposure; the default is
+returned whenever no value was served or the read failed. `allFlags(context)` reads every served
+flag from `/flags/all`, which records nothing on fetch; the first time code reads each served key
+from the returned map, the SDK reports that one exposure to `POST /flags/expose` in the
+background (once per key per map, bounded by `flagTimeout`, never throwing or delaying the read).
+So a request that prefetches 12 flags and reads one records one exposure. `Object.keys` and `in`
+record nothing; spreading the map, `Object.entries` or `JSON.stringify` read every value and
+expose every served key. A backend that only checks flags can load the
+flags entry alone, without the batcher:
+
+```ts
+import { IntemptFlags } from 'intempt-nodejs-sdk/flags';
+const flags = IntemptFlags.init({ org, project, apiKey, sourceId });
+```
+
+### Experiments and personalizations
+
+```ts
+const choices = await intempt.choose(
+  { userId: 'u1', sessionId: 'visit-42' },
+  { names: ['hero_banner'] }, // and/or groups: ['home']
+);
+const hero = choices.find((c) => c.name === 'hero_banner')?.body;
+```
+
+`choose()` reads `POST /optimization/choose-api` on the `api` channel and resolves the served
+`{ name, group, body }` entries; `experienceId`, `variantId` and `reason` are included when the
+service sends them. Each call records an exposure unless you pass `disableExposure: true`.
+`sessionId` matters for experiences shown once per visit.
+
+It resolves `[]`, with one log line, when the service cannot answer, so render your fallback
+for an absent name. It rejects with a `TypeError` for a context that has neither a `userId` nor a
+`profileId` (with a `sourceId` on the client), for a name or group outside `[a-zA-Z0-9_-]`, and on
+a closed client.
+
+**Always pass `names` or `groups`.** With neither, the service evaluates, and so exposes, every API
+experience the person is eligible for, which fills running experiments with people who never saw a
+variant and can spend a `once` gate for good.
+
+The 1.x `chooseExperimentsBy*` and `choosePersonalizationsBy*` helpers still throw rather than
+returning an empty array, with a message pointing at `choose()`: `[]` reads as "no variant
+assigned" and would silently disable a caller's experiment.
 
 ## Privacy
 
@@ -350,6 +390,15 @@ Your agent is used verbatim: the SDK creates none of its own and ignores
 `keepAlive`, `HTTPS_PROXY` and `HTTP_PROXY`, so nothing is silently layered over
 your TLS configuration. It is also yours to destroy — `close()` leaves it alone.
 
+The first flag read opens a long-lived `GET /flags/stream` (server-sent events), and it holds
+one socket for as long as the client is open. That read waits for the stream to open, so its
+answer can be cached: 500 ms for the first attempt, then 500 ms for one immediate retry, never
+longer than `flagTimeout`. If neither opens it goes ahead uncached. By default it uses your `agent`, so if you cap that
+agent with `maxSockets`, set it to at least 2: with 1, flag reads and exposures queue behind the
+stream, and the SDK logs a warning at construction. To keep the stream off that agent, pass a
+second one as `streamAgent` (same TLS and proxy settings, uncapped). It is used verbatim and is
+yours to destroy, like `agent`.
+
 Match the protocol. An `http.Agent` on an `https` client dials port 80 and the
 request fails; use `https.Agent` unless you set `protocol: 'http'`.
 
@@ -409,7 +458,7 @@ Breaking changes to expect:
 | `optOut()` gates tracking only              | gates every write                         |
 | consent timestamp in milliseconds           | seconds, as the API expects               |
 | `profileId` required                        | any one identifier                        |
-| `choosePersonalizationsByGroups` and 3 more | throw — browser SDK only                  |
+| `choosePersonalizationsByGroups` and 3 more | throw — use `choose()` or `variation()`   |
 | `recommendation(...)`                       | `recommend({ userId, feedId, fields })`   |
 | unbounded resend, no flush                  | buffering is opt-in, with `flush`/`close` |
 
