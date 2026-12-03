@@ -11,6 +11,7 @@ import type {
   ResolvedBatchOptions,
   ResolvedConfig,
 } from './types';
+import { parseTokenClaims } from './source-token';
 import { assertLogger, guardLogger } from './utils';
 
 const DEFAULT_CONFIG = {
@@ -84,14 +85,20 @@ export function resolveConfig(config: IntemptConfig): ResolvedConfig {
   if (!config || typeof config !== 'object') {
     throw new TypeError('Intempt.init requires a config object');
   }
-  for (const field of ['org', 'project', 'apiKey'] as const) {
-    const value = config[field];
-    if (typeof value !== 'string' || value.trim() === '') {
-      throw new TypeError(`Intempt.init: "${field}" is required`);
+  const claims = config.token !== undefined ? parseTokenClaims(config.token) : undefined;
+  if (claims === undefined) {
+    for (const field of ['org', 'project', 'apiKey'] as const) {
+      const value = config[field];
+      if (typeof value !== 'string' || value.trim() === '') {
+        throw new TypeError(`Intempt.init: "${field}" is required`);
+      }
     }
   }
-  if (config.sourceId !== undefined) {
-    const sourceId = String(config.sourceId);
+  const org = claims?.org ?? (config.org as string);
+  const project = claims?.project ?? (config.project as string);
+  const configuredSourceId = claims?.source ?? config.sourceId;
+  if (configuredSourceId !== undefined) {
+    const sourceId = String(configuredSourceId);
     if (sourceId.trim() === '') {
       throw new TypeError('Intempt.init: "sourceId" must not be empty when provided');
     }
@@ -141,9 +148,9 @@ export function resolveConfig(config: IntemptConfig): ResolvedConfig {
   const { host, port } = splitHost(config.host ?? DEFAULT_CONFIG.host);
 
   return {
-    org: config.org,
-    project: config.project,
-    ...(config.sourceId !== undefined ? { sourceId: config.sourceId } : {}),
+    org,
+    project,
+    ...(configuredSourceId !== undefined ? { sourceId: configuredSourceId } : {}),
     host,
     ...(port !== undefined ? { port } : {}),
     protocol,
@@ -178,6 +185,7 @@ export function mergeConfig(
       | 'org'
       | 'project'
       | 'apiKey'
+      | 'token'
       | 'sourceId'
       | 'batch'
       | 'keepAlive'

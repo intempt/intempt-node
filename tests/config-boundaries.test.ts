@@ -63,7 +63,6 @@ describe('a platform id is never put through Number()', () => {
 describe('init rejects a config that is not an object', () => {
   it.each([
     ['null', null],
-    ['a string', 'org/project'],
     ['a number', 42],
   ])('rejects %s with a message naming the requirement', (_label, value) => {
     // A check of "falsy AND not an object" is satisfied by nothing, so every one
@@ -71,6 +70,11 @@ describe('init rejects a config that is not an object', () => {
     expect(() => Intempt.init(value as never)).toThrow(
       /Intempt\.init requires a config object/,
     );
+  });
+
+  it('treats a string as a source token, so a malformed one names the token format', () => {
+    // init(token) is the token form (C-7.2): a string is no longer "not a config object".
+    expect(() => Intempt.init('org/project' as never)).toThrow(/Malformed source token/);
   });
 
   it.each(['org', 'project', 'apiKey'])('names %s when it is missing', (field) => {
