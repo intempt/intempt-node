@@ -11,7 +11,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { ApiKeyCredentials } from './credentials';
+import type { Credentials } from './source-token';
 import type { ResolvedConfig } from './types';
 import { LIB_HEADER, LIB_NAME, LIB_VERSION } from './stamp';
 
@@ -109,11 +109,11 @@ function parseRetryAfter(value: string | undefined): number | undefined {
  */
 export class Transport {
   #config: ResolvedConfig;
-  readonly #credentials: ApiKeyCredentials;
+  readonly #credentials: Credentials;
   readonly #agents: { http: http.Agent; https: https.Agent } | null;
   readonly #proxyAgent: HttpsProxyAgent<string> | null;
 
-  constructor(config: ResolvedConfig, credentials: ApiKeyCredentials) {
+  constructor(config: ResolvedConfig, credentials: Credentials) {
     this.#config = config;
     this.#credentials = credentials;
 

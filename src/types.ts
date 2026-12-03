@@ -23,10 +23,17 @@ export interface BatchOptions {
 }
 
 export interface IntemptConfig {
-  org: string;
-  project: string;
-  /** Public API key, in `<prefix>.<secret>` form. */
-  apiKey: string;
+  /** Required with `apiKey`; with `token` it comes from the token's claims. */
+  org?: string;
+  /** Required with `apiKey`; with `token` it comes from the token's claims. */
+  project?: string;
+  /** Legacy public API key, in `<prefix>.<secret>` form. Use `token` instead. */
+  apiKey?: string;
+  /**
+   * Per-source client token. Carries org, project and source, so none of those are needed.
+   * Pass it here in code only.
+   */
+  token?: string;
   /**
    * Ingestion source. When present, events go to `/sources/{sourceId}/track`.
    * Required by the server for consent records that identify by `profileId`.

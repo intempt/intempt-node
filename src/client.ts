@@ -1,5 +1,5 @@
 import { mergeConfig, resolveConfig } from './config';
-import { ApiKeyCredentials } from './credentials';
+import { credentialsFor } from './source-token';
 import { Transport } from './transport';
 import { Batcher } from './batcher';
 import type { FlushResult } from './batcher';
@@ -38,7 +38,7 @@ export class IntemptClient {
 
   constructor(config: IntemptConfig) {
     this.#resolved = resolveConfig(config);
-    const credentials = new ApiKeyCredentials(config.apiKey);
+    const credentials = credentialsFor(config);
     this.#transport = new Transport(this.#resolved, credentials);
 
     const configRef = (): ResolvedConfig => this.#resolved;
@@ -304,6 +304,7 @@ export class IntemptClient {
         | 'org'
         | 'project'
         | 'apiKey'
+        | 'token'
         | 'sourceId'
         | 'batch'
         | 'keepAlive'
@@ -381,7 +382,7 @@ export class IntemptClient {
 
 export const Intempt = {
   /** Creates a client. Nothing is sent until you call a method. */
-  init(config: IntemptConfig): IntemptClient {
-    return new IntemptClient(config);
+  init(config: IntemptConfig | string): IntemptClient {
+    return new IntemptClient(typeof config === 'string' ? { token: config } : config);
   },
 };

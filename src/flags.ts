@@ -1,6 +1,6 @@
 import type { IntemptConfig } from './types';
 import { resolveConfig } from './config';
-import { ApiKeyCredentials } from './credentials';
+import { credentialsFor } from './source-token';
 import { IntemptApiError, Transport } from './transport';
 import { Flags } from './flag-evaluator';
 import type { FlagContext, FlagDetail, VariationOptions } from './flag-evaluator';
@@ -40,7 +40,7 @@ export class IntemptFlagsClient {
 
   constructor(config: IntemptFlagsConfig) {
     const resolved = resolveConfig(config);
-    const credentials = new ApiKeyCredentials(config.apiKey);
+    const credentials = credentialsFor(config);
     this.#transport = new Transport(resolved, credentials);
     this.#flags = new Flags({
       transport: this.#transport,
@@ -132,7 +132,9 @@ export class IntemptFlagsClient {
 
 export const IntemptFlags = {
   /** Creates a flags-only client. Nothing is sent until you call a method. */
-  init(config: IntemptFlagsConfig): IntemptFlagsClient {
-    return new IntemptFlagsClient(config);
+  init(config: IntemptFlagsConfig | string): IntemptFlagsClient {
+    return new IntemptFlagsClient(
+      typeof config === 'string' ? { token: config } : config,
+    );
   },
 };
