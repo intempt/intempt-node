@@ -28,8 +28,6 @@ promise-native form)
   src/config.ts
     DEFAULT_CONFIG / resolveConfig / mergeConfig
                         from lib/mixpanel-node.js  DEFAULT_CONFIG, set_config
-  src/credentials.ts
-    ApiKeyCredentials   from lib/credentials.js  ServiceAccountCredentials
   src/transport.ts
     keep-alive and proxy agent setup, and the response-classification shape,
                         from lib/mixpanel-node.js  send_request
@@ -44,7 +42,7 @@ Not derived from mixpanel-node
 -----------------------------
   The HTTP transport itself. Mixpanel encodes its payload as base64 in a query
   string or an x-www-form-urlencoded body; Intempt takes a JSON POST body with
-  an Authorization: Basic header. The wire format, endpoints, payload envelope,
+  an Authorization: Source <token> header. The wire format, endpoints, payload envelope,
   retry policy and every public method signature are Intempt's own.
 
 ------------------------------------------------------------------------------
