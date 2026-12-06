@@ -11,8 +11,8 @@
  *   INTEMPT_HOST=api.intempt.com \
  *   INTEMPT_ORGANIZATION_ID=my-org INTEMPT_PROJECT_ID=my-project \
  *   INTEMPT_API_KEY=prefix.secret INTEMPT_SOURCE_ID=1841... \
- *   INTEMPT_E2E_USER_ID=someone@example.com \
- *   INTEMPT_E2E_PRODUCT_ID=21 INTEMPT_E2E_FEED_ID=5292 \
+ *   INTEMPT_TEST_USER_ID=someone@example.com \
+ *   INTEMPT_TEST_PRODUCT_ID=21 INTEMPT_TEST_FEED_ID=5292 \
  *   npm start
  *
  * Against a real project, supply the object ids: a fabricated productId is
@@ -46,10 +46,10 @@ async function main(): Promise<void> {
   });
 
   // Real project ids where supplied; the mock accepts anything.
-  const userId = env('INTEMPT_E2E_USER_ID') ?? `demo-${Date.now()}`;
-  const accountId = env('INTEMPT_E2E_ACCOUNT_ID') ?? 'demo-account';
-  const productId = env('INTEMPT_E2E_PRODUCT_ID') ?? 'sku-42';
-  const feedId = env('INTEMPT_E2E_FEED_ID') ?? '1';
+  const userId = env('INTEMPT_TEST_USER_ID') ?? `demo-${Date.now()}`;
+  const accountId = env('INTEMPT_TEST_ACCOUNT_ID') ?? 'demo-account';
+  const productId = env('INTEMPT_TEST_PRODUCT_ID') ?? 'sku-42';
+  const feedId = env('INTEMPT_TEST_FEED_ID') ?? '1';
 
   console.log(`  target: ${mock ? 'local mock' : baseConfig().host}`);
   console.log(`  profile: ${userId}\n`);
@@ -98,7 +98,7 @@ async function main(): Promise<void> {
       userId,
       feedId,
       limit: 3,
-      fields: (env('INTEMPT_E2E_FEED_FIELDS') ?? 'id').split(',').map((f) => f.trim()),
+      fields: (env('INTEMPT_TEST_FEED_FIELDS') ?? 'id').split(',').map((f) => f.trim()),
     });
     const rows = Object.values((feed ?? {}) as Record<string, unknown>).find(
       Array.isArray,
