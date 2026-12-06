@@ -3,6 +3,22 @@
 All notable changes to this package are documented here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [6.1.0] - 2026-12-06
+
+### Changed
+
+- `choose` goes to `POST /v1/choose`, always with `exposure: false`; each choice carries
+  `experienceId` and `variantId`, and reading its `body` queues the exposure. An empty body is a body.
+- Flag reads (`variation*`, `allFlags`) read the `flags` map of the `/v1/choose` answer instead of
+  `/flags/*`. The shape is UNVERIFIED until audience-service ships it.
+- `recommend` goes to `POST /v1/feeds/{feedId}/data`, `consent.*` to `POST /v1/consents/data`.
+- Exposures are batched to `POST /v1/expose` (up to 100, 1 s timer, flushed by `close()`).
+
+### Removed
+
+- The flag change stream, the 60 s fresh cache and `/flags/*` calls. `IntemptRouteUnavailableError` is
+  no longer thrown; the export stays.
+
 ## [6.0.0] - 2026-12-06
 
 ### Changed

@@ -2,6 +2,7 @@ import type { IntemptConfig } from './types';
 import { resolveConfig } from './config';
 import { SourceTokenCredentials } from './source-token';
 import { IntemptApiError, Transport } from './transport';
+import { ExposureQueue } from './exposure';
 import { Flags } from './flag-evaluator';
 import type { FlagContext, FlagDetail, VariationOptions } from './flag-evaluator';
 
@@ -36,14 +37,20 @@ export type IntemptFlagsConfig = Omit<
 export class IntemptFlagsClient {
   readonly #transport: Transport;
   readonly #flags: Flags;
+  readonly #exposures: ExposureQueue;
   #closed = false;
 
   constructor(config: IntemptFlagsConfig) {
     const resolved = resolveConfig(config);
     const credentials = new SourceTokenCredentials(config?.token);
     this.#transport = new Transport(resolved, credentials);
+    this.#exposures = new ExposureQueue({
+      transport: this.#transport,
+      config: () => resolved,
+    });
     this.#flags = new Flags({
       transport: this.#transport,
+      exposures: this.#exposures,
       config: () => resolved,
       keyPrefix: 'source',
     });
@@ -117,7 +124,7 @@ export class IntemptFlagsClient {
   /** Releases keep-alive sockets. The client is unusable after. */
   async close(): Promise<void> {
     this.#closed = true;
-    this.#flags.close();
+    await this.#exposures.close();
     this.#transport.destroy();
   }
 

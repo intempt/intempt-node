@@ -63,7 +63,9 @@ export class Recommend {
     });
 
     const response = await this.#deps.transport.post(
-      this.#deps.transport.pendingRoute('recommend'),
+      this.#deps.transport.gatewayPath(
+        `feeds/${encodeURIComponent(options.feedId)}/data`,
+      ),
       body,
     );
     return response.body;

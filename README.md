@@ -119,9 +119,10 @@ dots). `Intempt.init(token)` is the short form. The old `org`, `project`, `apiKe
 options are gone and throw. Events go to `POST <host><path>/v1/track` with
 `Authorization: Source <token>`; nothing else is built on the old `/track` routes.
 
-**Not available in this version:** `choose`, `recommend`, `consent.*` and the flag reads have no
-route for the source token yet. `choose` and the flag reads serve their defaults and log a warning;
-`recommend` rejects and `consent.*` resolve `false`, each with `IntemptRouteUnavailableError`. No request is sent.
+Every call has a per-call short route, all with `Authorization: Source <token>`: `POST /v1/track`,
+`POST /v1/choose` (flags come back in its answer), `POST /v1/expose` (exposures are batched and sent
+when code reads a variant or flag value; `close()` flushes them), `POST /v1/feeds/{feedId}/data`
+(`recommend`) and `POST /v1/consents/data` (`consent.*`).
 
 Call `setConfig()` to change any of these on a live client, except `token`,
 `batch`, `keepAlive`, `agent` and `streamAgent`. The last three
