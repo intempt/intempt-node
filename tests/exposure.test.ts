@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import nock from 'nock';
+import { ExposureQueue } from '../src/exposure';
+import { resolveConfig } from '../src/config';
+import { SourceTokenCredentials } from '../src/source-token';
+import { Transport } from '../src/transport';
+import { HOST, ORIGIN, SHORT_TOKEN, setupNock, testLogger } from './helpers';
+
+setupNock();
+
+function queue(intervalMs = 60_000) {
+  const config = resolveConfig({ token: SHORT_TOKEN, host: HOST, logger: testLogger() });
+  const transport = new Transport(config, new SourceTokenCredentials(SHORT_TOKEN));
+  return {
+    q: new ExposureQueue({ transport, config: () => config, intervalMs }),
+    transport,
+  };
+}
+
+function capture(status = 200) {
+  const bodies: Array<Record<string, unknown>> = [];
+  nock(ORIGIN)
+    .persist()
+    .post('/v1/expose')
+    .reply(status, function (_u, b) {
+      bodies.push(b as Record<string, unknown>);
+      return { results: [] };
+    });
+  return bodies;
+}
+
+const who = { identification: { userId: 'u1' }, sessionId: 's1' };
+
+describe('ExposureQueue', () => {
+  it('sends nothing until flushed, then one batch', async () => {
+    const bodies = capture();
+    const { q, transport } = queue();
+    q.add(who, { experienceId: 1, variantId: 2 });
+    q.add(who, { key: 'f', variationId: 9 });
+    expect(bodies).toHaveLength(0);
+    await q.close();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+      identification: { userId: 'u1' },
+      sessionId: 's1',
+      exposures: [
+        { experienceId: 1, variantId: 2 },
+        { key: 'f', variationId: 9 },
+      ],
+    });
+    transport.destroy();
+  });
+
+  it('flushes at 100 items', async () => {
+    const bodies = capture();
+    const { q, transport } = queue();
+    for (let i = 0; i < 100; i++) q.add(who, { experienceId: i, variantId: 1 });
+    await q.flush();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.exposures).toHaveLength(100);
+    await q.close();
+    transport.destroy();
+  });
+
+  it('splits 101 items into 100 + 1', async () => {
+    const bodies = capture();
+    const { q, transport } = queue();
+    for (let i = 0; i < 101; i++) q.add(who, { experienceId: i, variantId: 1 });
+    await q.close();
+    expect(bodies.map((b) => (b.exposures as unknown[]).length).sort()).toEqual([1, 100]);
+    transport.destroy();
+  });
+
+  it('groups by identification and session', async () => {
+    const bodies = capture();
+    const { q, transport } = queue();
+    q.add(who, { experienceId: 1, variantId: 1 });
+    q.add({ identification: { userId: 'u2' } }, { experienceId: 1, variantId: 1 });
+    await q.close();
+    expect(bodies).toHaveLength(2);
+    transport.destroy();
+  });
+
+  it('flushes on the timer', async () => {
+    const bodies = capture();
+    const { q, transport } = queue(20);
+    q.add(who, { experienceId: 1, variantId: 1 });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(bodies).toHaveLength(1);
+    await q.close();
+    transport.destroy();
+  });
+
+  it('sends nothing after close and never throws on a failed send', async () => {
+    const bodies = capture(500);
+    const { q, transport } = queue();
+    q.add(who, { experienceId: 1, variantId: 1 });
+    await expect(q.close()).resolves.toBeUndefined();
+    q.add(who, { experienceId: 2, variantId: 1 });
+    await q.flush();
+    expect(bodies.length).toBeLessThanOrEqual(1 + 3);
+    const n = bodies.length;
+    await q.flush();
+    expect(bodies.length).toBe(n);
+    transport.destroy();
+  });
+});

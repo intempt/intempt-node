@@ -16,12 +16,12 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 
 ## The rules that come from the contract
 
-- **Flags are read from the flag routes, never from choose-api** (F32/F33, Beso 2026-11-17/20).
-  `variation()` and the typed calls send one key to `POST /flags/evaluate`; `allFlags()` and a
-  `{ disableExposure: true }` read go to `POST /flags/all`. `choose()` serves experiments and
-  personalizations over choose-api (one method; the four 1.x choose methods stay removed and their
-  error points at `choose()`). An experiment key on `/flags/evaluate` is a 404 and returns the
-  caller's default. The evaluator lives in `src/flag-evaluator.ts` (internal) and the
+- **Flags are read from the choose answer** (6.1.0; plan.md Decisions 6 Dec items 17-30). `variation()`,
+  the typed calls and `allFlags()` send `POST /v1/choose` with `exposure: false` (`names: [key]` for
+  one key, none for all) and read `flags[key]` through one parse function (`parseFlag`, UNVERIFIED
+  against the server until audience-service ships the shape). `choose()` serves experiments and
+  personalizations over the same route. A key missing from `flags` returns the caller's default.
+  The evaluator lives in `src/flag-evaluator.ts` (internal) and the
   public entry in `src/flags.ts`, published alone as `intempt-nodejs-sdk/flags`. Both import only
   the shared core (config, source-token, transport, utils, types);
   `tests/flags-standalone.test.ts` runs the entry with tracking deleted.
@@ -39,38 +39,19 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   server's `reason` (passed through unmapped, F6), `variationId` and `valueType`; an older server
   that sends no reason reads `off`. A 401/403 is logged at
   error once per client, naming the key prefix and sourceId, and at debug after.
-- **Last-known value on failure and a 60 s cache** (F15; Beso 2026-11-18). When a read fails with a
-  timeout, a network error, a 5xx, 429 or 408, or an unparseable answer, the last value served for
-  that key and identity (source + profile, else user) is returned with `reason: 'cached'`, for up to
-  24 h; at most 10,000 entries per client, oldest dropped. A 400, 401/403 or 404 never falls back,
-  and an answer that serves nothing (off, killed, not targeted) or a 404 forgets the entry.
-  While the change stream (`src/flag-stream.ts`, `GET /flags/stream`, opened by the first read) is
-  connected, a read is answered from that cache without asking the server, for up to 60 s per key
-  and identity; a `flags_changed` event drops the named keys (all of them when `keys` is empty), and
-  with the stream down every read asks the server. A read that finds the stream's first connect in
-  flight waits for it, so its answer starts after the open and can be cached (flag-stream-cache-F10).
-  An attempt that fails or has not opened after 500 ms is replaced by one immediate retry, also
-  given 500 ms, and the read keeps waiting; the whole wait is capped at `flagTimeout` (Beso
-  2026-12-01). A failed retry releases the read untrusted and the stream backs off as usual; a
-  later reconnect is never waited for. An answer from `/flags/all` (`disableExposure`)
-  never serves a later exposing read, because only `/flags/evaluate` records the exposure, and an
-  exposing read in a different `sessionId` (trimmed; blank is none) than the one the entry was recorded
-  under asks the server too, so the new session's exposure is recorded; a recorded answer may serve a
-  `disableExposure` read in any session. The stream holds one socket of the caller's agent for as
-  long as the client is open, so a `config.agent` capped with `maxSockets` needs at least 2, or a
-  `streamAgent` for the stream (the SDK warns at construction when neither holds). The SDK never
-  builds that second agent itself: cloning would drop the caller's TLS and proxy settings.
-- **Exposure is chosen by route** (F32 hybrid exposure, Beso 2026-11-17). `/flags/evaluate` records
-  the exposure on the server, at the moment code reads the flag, so a single read records.
-  `/flags/all` publishes nothing: the fetch behind `allFlags()` and a `{ disableExposure: true }`
-  read (sent as `/flags/all` with that one key) never mark anyone exposed. Neither route has an
-  `exposure` field. The map `allFlags()` returns reports exposure on read instead: the first
-  property read of each served key sends `POST /flags/expose {identification, key, variationId}`
-  once for that map (same identification as evaluate, the variationId the server assigned).
-  Fire-and-forget, bounded by `flagTimeout`, never throws, never delays the read, never reaches
-  `onFlagError`. A key served nothing or without a variationId sends nothing. The server dedupes per
-  visitor + flag + variation and answers 202 with nothing published for a shipped/off flag (D3,
-  D14). A `disableExposure` read keeps no set and never exposes.
+- **Last-known value on failure** (F15; Beso 2026-11-18). When a read fails with a timeout, a network
+  error, a 5xx, 429 or 408, or an unparseable answer, the last value served for that key and identity
+  is returned with `reason: 'cached'`, for up to 24 h; at most 10,000 entries per client, oldest
+  dropped. A 400 or 401/403 never falls back, and an answer that serves nothing (off, killed, not
+  targeted) or lacks the key forgets the entry. There is no stream and no fresh cache: every read asks
+  the server.
+- **Exposure is recorded on read** (6.1.0). The server is always asked with `exposure: false`. When
+  code reads a flag value, a `choose()` body (a getter that spread and `JSON.stringify` also trigger)
+  or a key of the `allFlags()` map, the exposure is queued in `src/exposure.ts` and sent in batches
+  of up to 100 to `POST /v1/expose` (items `{experienceId, variantId}` or `{key, variationId}`),
+  flushed on a 1 s timer and on `close()`. Fire-and-forget, never throws, never delays the read;
+  nothing is sent after `close()`. A served-nothing flag or a choice without ids exposes nothing.
+  `disableExposure` never exposes.
 
 - **`profileId` outranks `userId`, and callers must be told so.** The platform resolves a PROFILE
   entity keyed on `profileId` whenever it is non-blank and only falls through to `userId` when it is

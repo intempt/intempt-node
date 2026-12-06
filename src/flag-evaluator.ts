@@ -2,7 +2,7 @@ import type { Identifiers, ResolvedConfig } from './types';
 import { compact } from './utils';
 import { IntemptApiError } from './transport';
 import type { Transport } from './transport';
-import { FlagStream } from './flag-stream';
+import type { ExposureQueue } from './exposure';
 
 /**
  * The flag evaluator behind `IntemptClient` and the `./flags` entry. Internal: not exported from
@@ -20,17 +20,6 @@ import { FlagStream } from './flag-stream';
  * A flag is never evaluated through `/optimization/choose-api` here; that route stays for
  * experiments and personalizations, read by `choose()`.
  */
-
-/**
- * Route suffixes under `/v1/{org}/projects/{project}`, as audience-service declares them
- * (`OptimizationChooserRoutes`) and the gateway routes them.
- */
-const FLAG_ROUTES = {
-  evaluate: '/flags/evaluate',
-  all: '/flags/all',
-  expose: '/flags/expose',
-  stream: '/flags/stream',
-} as const;
 
 /**
  * Why an evaluation returned the value it did: the server's reason, passed through unmapped (F6),
@@ -73,7 +62,7 @@ export interface FlagContext extends Identifiers {
   /**
    * Recorded on the flag's exposure, as `choose` records it on an experience's (F32, Beso
    * 2026-11-26). Never an identifier: a context with only a `sessionId` still returns the default.
-   * Sent to `/flags/evaluate` and `/flags/expose`; `/flags/all` records nothing and gets none.
+   * Sent with the choose call and with the exposure.
    */
   sessionId?: string;
 }
@@ -81,9 +70,8 @@ export interface FlagContext extends Identifiers {
 /** Per-read options for `variation`, `variationDetail` and the typed helpers. */
 export interface VariationOptions {
   /**
-   * Evaluate without recording an exposure: for a read that does not show the value, such as a
-   * pre-render or a prefetch. The read goes to `/flags/all` with this one key, which publishes
-   * nothing; without it the read goes to `/flags/evaluate`, which records the exposure.
+   * Do not record an exposure for this read: for a read that does not show the value, such as a
+   * pre-render or a prefetch.
    */
   disableExposure?: boolean;
 }
@@ -124,6 +112,7 @@ export interface FlagsDeps {
   config(): ResolvedConfig;
   /** Named in the 401/403 log; the secret half never reaches this class. */
   keyPrefix: string;
+  exposures: ExposureQueue;
   /** Overrides CACHE_MAX; exists so the eviction order can be tested without 10,000 requests. */
   cacheMax?: number;
 }
@@ -192,17 +181,9 @@ interface CacheEntry {
   key: string;
   flag: RawFlag;
   at: number;
-  /** When the read that produced it began: an answer older than the current connection is not fresh. */
-  started: number;
-  /** False when the stream was down, or dropped the key, while the read was in flight. */
-  trusted: boolean;
-  /** True when `/flags/evaluate` answered, which is the only route that records an exposure. */
-  exposed: boolean;
-  /** The trimmed sessionId of the read that stored it; undefined for none. Only an exposed entry is compared. */
-  session: string | undefined;
 }
 
-/** Blank and absent are the same "no session", as on the wire where the platform stores "default". */
+/** Blank and absent are the same "no session". */
 function sessionOf(context: FlagContext): string | undefined {
   const session = context.sessionId;
   return typeof session === 'string' && session.trim() !== ''
@@ -211,13 +192,10 @@ function sessionOf(context: FlagContext): string | undefined {
 }
 
 /**
- * F15: the last-known value is served when a read fails, for up to 24 h. While the X6 stream is
- * connected an answer younger than FRESH_TTL_MS is served without asking, because the stream drops
- * a changed key at once; without a stream the server is asked on every call. At most 10,000
- * entries per client, oldest dropped.
+ * F15: the last-known value is served when a read fails, for up to 24 h. At most 10,000 entries per
+ * client, oldest dropped.
  */
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-export const FRESH_TTL_MS = 60 * 1000;
 export const CACHE_MAX = 10_000;
 
 /**
@@ -258,6 +236,15 @@ function typed<T>(flag: RawFlag, defaultValue: T, reason?: FlagReason): FlagDeta
   return { value: value as T, ...fields };
 }
 
+/**
+ * The single place that reads a flag out of the choose answer (`flags` map by key). UNVERIFIED
+ * against the server until audience-service ships the change (plan.md Decisions 6 Dec item 30).
+ */
+function parseFlag(flags: Record<string, unknown>, key: string): RawFlag | undefined {
+  const entry = flags[key];
+  return isRecord(entry) ? (entry as RawFlag) : undefined;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -268,73 +255,10 @@ export class Flags {
   readonly #warned = new Set<string>();
   readonly #cache = new Map<string, CacheEntry>();
   readonly #cacheMax: number;
-  readonly #stream: FlagStream;
-  /** Reads in flight, so a drop that lands mid-request keeps its answer from being trusted as fresh. */
-  readonly #pending = new Set<{ key: string; stale: boolean }>();
-  #connectedAt = 0;
-  #closed = false;
 
   constructor(deps: FlagsDeps) {
     this.#deps = deps;
     this.#cacheMax = deps.cacheMax ?? CACHE_MAX;
-    this.#stream = new FlagStream({
-      open: (handlers) => {
-        try {
-          return deps.transport.openStream(
-            deps.transport.pendingRoute('flags.stream'),
-            handlers,
-          );
-        } catch {
-          queueMicrotask(handlers.onClose);
-          return { close: () => undefined };
-        }
-      },
-      onChange: (keys) => this.#drop(keys),
-      onState: (connected) => {
-        if (connected) this.#connectedAt = Date.now();
-        for (const read of this.#pending) read.stale = true;
-      },
-    });
-  }
-
-  /** Ends the stream; later reads ask the server every time. */
-  close(): void {
-    this.#closed = true;
-    this.#stream.close();
-  }
-
-  #drop(keys: string[]): void {
-    for (const read of this.#pending) {
-      if (keys.length === 0 || keys.includes(read.key)) read.stale = true;
-    }
-    if (keys.length === 0) {
-      this.#cache.clear();
-      return;
-    }
-    for (const [id, entry] of this.#cache) {
-      if (keys.includes(entry.key)) this.#cache.delete(id);
-    }
-  }
-
-  /**
-   * An unexposed entry (`/flags/all`) never answers an exposing read: only `/flags/evaluate` records
-   * the exposure, so serving it from here would drop the exposure the caller's read owes. The same
-   * holds for an exposing read in another session: the entry's exposure carries the earlier
-   * session, and the key has no sessionId so that `allFlags()` and the 24 h outage fallback share it.
-   */
-  #fresh(
-    id: string,
-    exposing: boolean,
-    session: string | undefined,
-  ): RawFlag | undefined {
-    if (!this.#stream.connected) return undefined;
-    const entry = this.#cache.get(id);
-    if (entry === undefined || !entry.trusted) return undefined;
-    if (exposing && (!entry.exposed || entry.session !== session)) return undefined;
-    if (entry.started < this.#connectedAt || Date.now() - entry.at > FRESH_TTL_MS) {
-      return undefined;
-    }
-    return entry.flag;
   }
 
   async detail<T>(
@@ -363,42 +287,15 @@ export class Flags {
       return { value: defaultValue, reason: 'error', errorCode: 'TARGETING_KEY_MISSING' };
     }
 
-    this.#stream.start();
-    // A read that starts before the stream opens is never trusted as fresh (a change between its
-    // answer and the subscription would be missed), so the first read waits for the first connect,
-    // bounded by flagTimeout; past that it goes ahead untrusted (flag-stream-cache-F10).
-    const opening = this.#stream.firstOpen(this.#deps.config().flagTimeout);
-    if (opening !== undefined) await opening;
     const id = cacheKey(key, context);
-    const exposing = options?.disableExposure !== true;
-    const session = sessionOf(context);
-    const fresh = this.#fresh(id, exposing, session);
-    if (fresh !== undefined) return typed(fresh, defaultValue);
-
-    const read = { key, stale: false };
-    const started = Date.now();
-    const trusted = this.#stream.connected;
-    this.#pending.add(read);
-    let outcome: { flag?: RawFlag; error?: FlagError };
-    try {
-      outcome = exposing
-        ? await this.#evaluate(context, key)
-        : await this.#unexposed(context, key);
-    } finally {
-      this.#pending.delete(read);
-    }
-    const { flag, error } = outcome;
+    const { flags, error } = await this.#choose(context, [key], key);
     if (error) {
       const cached = FALLBACK_KINDS.has(error.kind) ? this.#recall(id) : undefined;
       if (cached) return typed(cached, defaultValue, 'cached');
-      const errorCode = error.status === 404 ? 'FLAG_NOT_FOUND' : 'GENERAL';
-      // A deleted flag must not come back from the cache during a later outage.
-      if (errorCode === 'FLAG_NOT_FOUND') this.#cache.delete(id);
-      return { value: defaultValue, reason: 'error', errorCode, error };
+      return { value: defaultValue, reason: 'error', errorCode: 'GENERAL', error };
     }
+    const flag = parseFlag(flags, key);
     if (flag === undefined) {
-      // Only a disableExposure read gets here: `/flags/all` leaves an unknown key out of its answer
-      // where `/flags/evaluate` would answer 404.
       this.#cache.delete(id);
       return { value: defaultValue, reason: 'error', errorCode: 'FLAG_NOT_FOUND' };
     }
@@ -406,31 +303,18 @@ export class Flags {
       // Off, killed or not targeted: forgotten, so an outage cannot serve the old value again.
       this.#cache.delete(id);
     } else {
-      this.#remember(id, key, flag, started, trusted && !read.stale, exposing, session);
+      this.#remember(id, key, flag);
+      if (options?.disableExposure !== true && typeof flag.variationId === 'number') {
+        this.#expose(context, key, flag.variationId);
+      }
     }
     return typed(flag, defaultValue);
   }
 
   /** Re-inserted on every write so Map order is age order and the first key is the oldest. */
-  #remember(
-    id: string,
-    key: string,
-    flag: RawFlag,
-    started: number,
-    trusted: boolean,
-    exposed: boolean,
-    session: string | undefined,
-  ): void {
+  #remember(id: string, key: string, flag: RawFlag): void {
     this.#cache.delete(id);
-    this.#cache.set(id, {
-      key,
-      flag,
-      at: Date.now(),
-      started,
-      trusted,
-      exposed,
-      session,
-    });
+    this.#cache.set(id, { key, flag, at: Date.now() });
     if (this.#cache.size > this.#cacheMax) {
       this.#cache.delete(this.#cache.keys().next().value as string);
     }
@@ -496,43 +380,38 @@ export class Flags {
   }
 
   /**
-   * Every flag served to this person, as a key -> value map. `/flags/all` publishes nothing (F32
-   * hybrid exposure), so the map reports the exposure itself: the first read of each served key
-   * sends `/flags/expose` once for this map. Counting the prefetch would mark every page load as
-   * exposed and dilute the experiment. Only a property read counts; `Object.keys` and `in` do not,
-   * but anything that reads every value (spread, `Object.entries`, `JSON.stringify`) exposes every
-   * served key.
+   * Every flag served to this person, as a key -> value map. The read itself exposes nothing: the
+   * first property read of each served key queues its exposure once for this map, so a prefetch
+   * does not mark every page load as exposed. `Object.keys` and `in` do not count; anything that
+   * reads every value (spread, `Object.entries`, `JSON.stringify`) exposes every served key.
    */
   async all(context: FlagContext): Promise<Record<string, unknown>> {
     if (!this.#answerable(context, null)) return {};
 
     const out: Record<string, unknown> = {};
     const served = new Map<string, number>();
-    const { flags } = await this.#all(context, undefined, null);
-    for (const flag of flags) {
-      if (typeof flag.key === 'string' && flag.key !== '') {
-        out[flag.key] = flag.value ?? null;
-        // Nothing served (off, killed, not targeted) or no variation named: there is no exposure
-        // the server could record, and /flags/expose requires a variationId.
-        if (
-          flag.value !== undefined &&
-          flag.value !== null &&
-          typeof flag.variationId === 'number'
-        ) {
-          served.set(flag.key, flag.variationId);
-        }
+    const { flags } = await this.#choose(context, undefined, null);
+    for (const key of Object.keys(flags)) {
+      const raw = parseFlag(flags, key);
+      if (raw === undefined || key === '') continue;
+      out[key] = raw.value ?? null;
+      if (
+        raw.value !== undefined &&
+        raw.value !== null &&
+        typeof raw.variationId === 'number'
+      ) {
+        served.set(key, raw.variationId);
       }
     }
     if (served.size === 0) return out;
 
-    const request = { ...this.#request(context), sessionId: context.sessionId };
     return new Proxy(out, {
       get: (target, property, receiver) => {
         if (typeof property === 'string') {
           const variationId = served.get(property);
           if (variationId !== undefined) {
             served.delete(property);
-            this.#expose(request, property, variationId);
+            this.#expose(context, property, variationId);
           }
         }
         return Reflect.get(target, property, receiver);
@@ -540,28 +419,13 @@ export class Flags {
     });
   }
 
-  /**
-   * Fire-and-forget: the read has already been answered, so a lost exposure costs one data point
-   * and must never cost the caller a value, a throw or a wait. Not an `onFlagError`: no read failed.
-   * After `close()` the transport is gone, so nothing is sent.
-   */
-  #expose(request: Record<string, unknown>, key: string, variationId: number): void {
-    if (this.#closed) return;
-    try {
-      this.#post(FLAG_ROUTES.expose, { ...request, key, variationId }).catch(
-        (error: unknown) => this.#exposeFailed(key, error),
-      );
-    } catch (error) {
-      this.#exposeFailed(key, error);
-    }
-  }
-
-  #exposeFailed(key: string, error: unknown): void {
-    const { kind, status } = classify(key, error);
-    this.#warnOnce(
-      `expose:${kind}`,
-      `[intempt] flag exposure for "${key}" was not recorded (${kind}` +
-        `${status === undefined ? '' : ` ${status}`}); further ${kind} failures are not logged`,
+  #expose(context: FlagContext, key: string, variationId: number): void {
+    this.#deps.exposures.add(
+      {
+        identification: compact({ userId: context.userId, profileId: context.profileId }),
+        sessionId: sessionOf(context),
+      },
+      { key, variationId },
     );
   }
 
@@ -604,56 +468,42 @@ export class Flags {
     this.#deps.config().logger.warn(message);
   }
 
-  /** `/flags/evaluate`: exactly one key; the server records the exposure. */
-  async #evaluate(
+  /**
+   * One `POST /v1/choose`, always `exposure: false`: the exposure is queued by the caller when the
+   * value is read. `names` limits the answer to those keys; undefined asks for every flag.
+   */
+  async #choose(
     context: FlagContext,
-    key: string,
-  ): Promise<{ flag?: RawFlag; error?: FlagError }> {
+    names: string[] | undefined,
+    errorKey: string | null,
+  ): Promise<{ flags: Record<string, unknown>; error?: FlagError }> {
     let body: unknown;
     try {
+      const { transport, config } = this.#deps;
       body = (
-        await this.#post(FLAG_ROUTES.evaluate, {
-          ...this.#request(context),
-          sessionId: context.sessionId,
-          key,
-        })
+        await transport.post(
+          transport.gatewayPath('choose'),
+          compact({
+            identification: compact({
+              userId: context.userId,
+              profileId: context.profileId,
+            }),
+            names,
+            device: 'all',
+            sessionId: sessionOf(context),
+            exposure: false,
+          }),
+          { timeout: config().flagTimeout },
+        )
       ).body;
     } catch (error) {
-      return { error: this.#failed(classify(key, error), error) };
-    }
-    if (!isRecord(body)) {
-      return { error: this.#failed({ key, kind: 'parse' }, body) };
-    }
-    return { flag: body };
-  }
-
-  /** `/flags/all` with one key: evaluates without publishing, for `disableExposure`. */
-  async #unexposed(
-    context: FlagContext,
-    key: string,
-  ): Promise<{ flag?: RawFlag; error?: FlagError }> {
-    const { flags, error } = await this.#all(context, [key], key);
-    if (error) return { error };
-    return { flag: flags.find((f) => f.key === key) };
-  }
-
-  async #all(
-    context: FlagContext,
-    keys: string[] | undefined,
-    errorKey: string | null,
-  ): Promise<{ flags: RawFlag[]; error?: FlagError }> {
-    let body: unknown;
-    try {
-      body = (await this.#post(FLAG_ROUTES.all, { ...this.#request(context), keys }))
-        .body;
-    } catch (error) {
-      return { flags: [], error: this.#failed(classify(errorKey, error), error) };
+      return { flags: {}, error: this.#failed(classify(errorKey, error), error) };
     }
     const flags = isRecord(body) ? body.flags : undefined;
-    if (!Array.isArray(flags)) {
-      return { flags: [], error: this.#failed({ key: errorKey, kind: 'parse' }, body) };
+    if (!isRecord(flags)) {
+      return { flags: {}, error: this.#failed({ key: errorKey, kind: 'parse' }, body) };
     }
-    return { flags: flags.filter(isRecord) };
+    return { flags };
   }
 
   /**
@@ -686,29 +536,5 @@ export class Flags {
       }
     }
     return error;
-  }
-
-  /**
-   * choose-api's `Identification` minus `masterId` (Beso, 2026-11-20). No optional chaining on
-   * `context`: `#answerable` has already rejected an absent one.
-   */
-  #request(context: FlagContext): Record<string, unknown> {
-    return {
-      identification: compact({
-        userId: context.userId,
-        profileId: context.profileId,
-      }),
-      device: 'all',
-    };
-  }
-
-  #post(route: string, body: Record<string, unknown>): Promise<{ body: unknown }> {
-    return this.#deps.transport.post(
-      this.#deps.transport.pendingRoute(`flags${route}`),
-      compact(body),
-      {
-        timeout: this.#deps.config().flagTimeout,
-      },
-    );
   }
 }

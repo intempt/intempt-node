@@ -15,20 +15,7 @@ import type { SourceTokenCredentials } from './source-token';
 import type { ResolvedConfig } from './types';
 import { LIB_HEADER, LIB_NAME, LIB_VERSION } from './stamp';
 
-/** Three missed 15 s heartbeats (contract C2): the stream is treated as dead and reopened. */
-export const STREAM_IDLE_MS = 45_000;
-
-export interface StreamHandlers {
-  onOpen(): void;
-  onMessage(event: string, data: string): void;
-  onClose(): void;
-}
-
-export interface StreamHandle {
-  close(): void;
-}
-
-/** The call has no route for the short source token in this version, so nothing was sent. */
+/** No longer thrown since 6.1.0 (every call has a route); the export stays so existing `instanceof` checks compile. */
 export class IntemptRouteUnavailableError extends Error {
   readonly call: string;
 
@@ -162,17 +149,9 @@ export class Transport {
     this.#config = config;
   }
 
-  /** The gateway route for the source token; `/v1/track` is the only one built so far. */
-  gatewayPath(route: 'track'): string {
+  /** The gateway's per-call short route for the source token, e.g. `track` -> `/v1/track`. */
+  gatewayPath(route: string): string {
     return `${this.#config.path}/v1/${route}`;
-  }
-
-  /**
-   * Calls that used `/v1/{org}/projects/{project}` have no route for the short token yet
-   * (plan.md Decisions 6 Dec, item 7); failing here keeps them from reaching an old route.
-   */
-  pendingRoute(call: string): never {
-    throw new IntemptRouteUnavailableError(call);
   }
 
   /** `timeout` overrides the client-wide one for this request: flag reads use `flagTimeout`. */
@@ -320,91 +299,6 @@ export class Transport {
       request.write(payload);
       request.end();
     });
-  }
-
-  /**
-   * A long-lived GET read as server-sent events. `onClose` fires exactly once, for a refused
-   * status, a socket error, an idle stream (no bytes, heartbeat comments included, for
-   * STREAM_IDLE_MS) or the server ending it; `close()` ends it without firing `onClose`.
-   */
-  openStream(path: string, handlers: StreamHandlers): StreamHandle {
-    const requestLib = this.#config.protocol === 'https' ? https : http;
-    const agent: http.Agent =
-      this.#config.streamAgent ??
-      this.#config.agent ??
-      this.#proxyAgent ??
-      this.#agents![this.#config.protocol];
-    const options: http.RequestOptions = {
-      host: this.#config.host,
-      method: 'GET',
-      path,
-      agent,
-      headers: {
-        Accept: 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Authorization: this.#credentials.toAuthorizationHeader(),
-        [LIB_HEADER]: `${LIB_NAME}/${LIB_VERSION}`,
-      },
-    };
-    if (this.#config.port !== undefined) {
-      options.port = this.#config.port;
-    }
-
-    let finished = false;
-    let idle: NodeJS.Timeout | undefined;
-    const finish = (notify: boolean): void => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(idle);
-      request.destroy();
-      if (notify) handlers.onClose();
-    };
-    const armIdle = (): void => {
-      clearTimeout(idle);
-      idle = setTimeout(() => finish(true), STREAM_IDLE_MS);
-      idle.unref();
-    };
-
-    const request = requestLib.request(options, (res) => {
-      if (res.statusCode !== 200) {
-        this.#config.logger.debug(`[intempt] flag stream refused with ${res.statusCode}`);
-        res.resume();
-        finish(true);
-        return;
-      }
-      res.setEncoding('utf8');
-      armIdle();
-      handlers.onOpen();
-      let buffer = '';
-      let event = '';
-      let data: string[] = [];
-      res.on('data', (chunk: string) => {
-        armIdle();
-        buffer += chunk;
-        let at: number;
-        while ((at = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, at).replace(/\r$/, '');
-          buffer = buffer.slice(at + 1);
-          if (line === '') {
-            if (data.length > 0) handlers.onMessage(event || 'message', data.join('\n'));
-            event = '';
-            data = [];
-          } else if (line.startsWith('event:')) {
-            event = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            data.push(line.slice(5).replace(/^ /, ''));
-          }
-        }
-      });
-      res.on('end', () => finish(true));
-      res.on('error', () => finish(true));
-    });
-    request.on('error', () => finish(true));
-    // A stream that never ends must not keep the process alive: the idle timer is unref'd, the
-    // socket is what would still pin the event loop after one flag read.
-    request.on('socket', (socket) => socket.unref());
-    request.end();
-    return { close: () => finish(false) };
   }
 
   /** Releases keep-alive sockets so a process can exit promptly. */

@@ -8,7 +8,6 @@ import {
   client,
   nock,
   setupNock,
-  testLogger,
 } from './helpers';
 
 setupNock();
@@ -138,34 +137,5 @@ describe('track goes to POST /v1/track with Authorization: Source', () => {
   it('keeps IntemptApiError exported', () => {
     expect(IntemptApiError).toBeTypeOf('function');
     expect(HOST).toBeTruthy();
-  });
-});
-
-describe('calls with no route yet make no request', () => {
-  it('consent resolves false and reports the failure', async () => {
-    const failures: unknown[] = [];
-    const c = client({ onDeliveryFailure: (f) => failures.push(f) });
-    expect(await c.consent.grant({ userId: 'u1' })).toBe(false);
-    expect(failures).toHaveLength(1);
-  });
-
-  it('choose serves no choices and warns that there is no route', async () => {
-    const logger = testLogger();
-    const c = client({ logger });
-    expect(await c.choose({ userId: 'u1' })).toEqual([]);
-    expect(String(logger.calls.warn[0]?.[0])).toMatch(/no route/i);
-  });
-
-  it('recommend rejects with a route-unavailable error', async () => {
-    const c = client();
-    await expect(
-      c.recommend({ feedId: 'f', fields: ['a'], userId: 'u1' }),
-    ).rejects.toThrow(/no route/i);
-  });
-
-  it('flag reads serve the default and send nothing', async () => {
-    const c = client();
-    expect(await c.variation('f', { userId: 'u1' }, false)).toBe(false);
-    c.close();
   });
 });

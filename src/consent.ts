@@ -86,16 +86,7 @@ export class Consent {
     });
 
     // Same failure policy as tracking (CONTRACT-R2 §S1): sent once, never rejects for delivery.
-    let path: string;
-    try {
-      path = this.#deps.transport.pendingRoute('consent');
-    } catch (error) {
-      this.#deps
-        .config()
-        .logger.error('[intempt] consent not sent', (error as Error).message);
-      this.#deps.report({ kind: 'dropped', terminal: true, eventCount: 1, eventIds: [] });
-      return false;
-    }
+    const path = this.#deps.transport.gatewayPath('consents/data');
     const outcome = await deliver([], () => this.#deps.transport.post(path, body));
     if (outcome.ok) return true;
     const { failure } = outcome;

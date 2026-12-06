@@ -224,6 +224,6 @@ console.log(
   `\nRESULT: ${count('PASS')} passed, ${count('FAIL')} failed, ${count('SKIP')} skipped`,
 );
 console.log(
-  'NOT verified against the API: choose, recommend, consent and flags (no route for the source token in 6.0.0).',
+  'NOT verified against the API: choose, flags, expose, recommend and consent (the gateway has no /v1/choose, /v1/expose, /v1/feeds or /v1/consents route yet).',
 );
 process.exit(count('FAIL') > 0 ? 1 : 0);

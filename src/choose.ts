@@ -2,6 +2,7 @@ import type { ResolvedConfig } from './types';
 import { compact } from './utils';
 import { IntemptApiError } from './transport';
 import type { Transport } from './transport';
+import type { ExposureQueue } from './exposure';
 
 /** Who is being served. Not `FlagContext`: choose-api also needs `sessionId` for `once_per_visit`. */
 export interface ChooseContext {
@@ -18,14 +19,15 @@ export interface ChooseContext {
 export interface ChooseOptions {
   names?: string[];
   groups?: string[];
-  /** Evaluate without recording an exposure or spending a `once` gate. Sent as `exposure: false`. */
+  /** Never record an exposure for this read, not even when `body` is read. */
   disableExposure?: boolean;
 }
 
 /**
- * One served experience or personalization. Production choose-api returns only `name`, `group` and
- * `body`; `experienceId`, `variantId` and `reason` are present only on audience-service builds that
- * send them.
+ * One served experience or personalization. Production choose-api returns only `name` (the selector
+ * name), `group` and `body`; `experienceId` and `variantId` come with every choice per plan.md
+ * Decisions 6 Dec item 30 (UNVERIFIED until the audience-service change lands) and `reason` only on
+ * builds that send it.
  */
 export interface Choice {
   name: string;
@@ -38,6 +40,7 @@ export interface Choice {
 
 export interface ChooseDeps {
   transport: Transport;
+  exposures: ExposureQueue;
   config: () => ResolvedConfig;
 }
 
@@ -84,18 +87,60 @@ export class Choose {
     }
     return choices.flatMap((item): Choice[] => {
       const row = item as Record<string, unknown> | null;
-      if (typeof row?.name !== 'string') return [];
-      return [
-        compact({
-          name: row.name,
-          group: typeof row.group === 'string' ? row.group : undefined,
-          body: row.body,
-          experienceId:
-            typeof row.experienceId === 'number' ? row.experienceId : undefined,
-          variantId: typeof row.variantId === 'number' ? row.variantId : undefined,
-          reason: typeof row.reason === 'string' ? row.reason : undefined,
-        }),
-      ];
+      const name = typeof row?.selectorName === 'string' ? row.selectorName : row?.name;
+      if (typeof name !== 'string' || row === null) return [];
+      const experienceId =
+        typeof row.experienceId === 'number' ? row.experienceId : undefined;
+      const variantId = typeof row.variantId === 'number' ? row.variantId : undefined;
+      const choice: Choice = compact({
+        name,
+        group: typeof row.group === 'string' ? row.group : undefined,
+        body: undefined as unknown,
+        experienceId,
+        variantId,
+        reason: typeof row.reason === 'string' ? row.reason : undefined,
+      });
+      this.#exposeOnRead(choice, row.body, context, options, experienceId, variantId);
+      return [choice];
+    });
+  }
+
+  /**
+   * The server is always asked with `exposure: false`; the exposure is recorded here, once, when
+   * the caller reads `body` (spread and JSON.stringify read it too). A reply without ids has
+   * nothing the server could record, so it exposes nothing.
+   */
+  #exposeOnRead(
+    choice: Choice,
+    body: unknown,
+    context: ChooseContext,
+    options: ChooseOptions,
+    experienceId: number | undefined,
+    variantId: number | undefined,
+  ): void {
+    let pending =
+      options.disableExposure !== true &&
+      experienceId !== undefined &&
+      variantId !== undefined;
+    Object.defineProperty(choice, 'body', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        if (pending) {
+          pending = false;
+          this.#deps.exposures.add(
+            {
+              identification: compact({
+                userId: context.userId,
+                profileId: context.profileId,
+              }),
+              sessionId: context.sessionId,
+            },
+            { experienceId: experienceId as number, variantId: variantId as number },
+          );
+        }
+        return body;
+      },
     });
   }
 
@@ -130,27 +175,10 @@ export class Choose {
   }
 
   /**
-   * Leaving out `names` AND `groups` is not "ask for everything", it is "evaluate everything", and
-   * on this endpoint an evaluation IS an exposure. `ExperienceChooserService.chooseApi` passes a
-   * null `names` into `retrieveApiExperiences`, which returns every api-channel experience the
-   * person is eligible for; each flows through `VariantChooserService.chooseVariants` -> `choose`
-   * -> `publishAndParse` -> `ChooserHelper.publishEvent` -> `publishExperienceChoose` on EVERY
-   * call, not only on first assignment. Two things break at once:
-   *
-   *  - every running server experiment's denominator fills with people who never saw the variant,
-   *    uniformly across arms, so it reads as an experiment that stopped detecting rather than as a
-   *    broken one; and
-   *  - `ChooserHelper.display` calls `saveSession` for each variant, so a `once` experience is
-   *    marked displayed for keys nobody rendered, `allowOnce` is false from then on, the experience
-   *    drops out of `choices` forever, and the caller gets nothing, indistinguishably from an
-   *    outage.
-   *
-   * `exposure: false` asks the service to evaluate without spending a ONCE gate or publishing
-   * (CONTRACT-R2 §S4); a backend that predates the field ignores it and records anyway. Always pass
-   * `names` or `groups` on anything that runs per request.
-   *
-   * Bounded by `flagTimeout`, not `timeout`: this is a render-path read, so it must fall back to
-   * `[]` as fast as a flag read does (D19).
+   * Leaving out `names` AND `groups` evaluates every API-channel experience the person is eligible
+   * for; with the server asked for `exposure: false` that records nothing, and only the bodies the
+   * caller reads are exposed. Bounded by `flagTimeout`, not `timeout`: a render-path read must fall
+   * back to `[]` as fast as a flag read does (D19).
    */
   async #request(
     context: ChooseContext,
@@ -165,9 +193,9 @@ export class Choose {
       groups: options.groups,
       device: 'all',
       sessionId: context.sessionId,
-      exposure: options.disableExposure === true ? false : undefined,
+      exposure: false,
     });
-    return this.#deps.transport.post(this.#deps.transport.pendingRoute('choose'), body, {
+    return this.#deps.transport.post(this.#deps.transport.gatewayPath('choose'), body, {
       timeout: this.#deps.config().flagTimeout,
     });
   }
