@@ -4,7 +4,7 @@ import {
   ORIGIN,
   TRACK_PATH,
   client,
-  feedPath,
+  SHORT_TOKEN,
   nock,
   setupNock,
   testLogger,
@@ -87,7 +87,7 @@ describe('audit the closed-client throw', () => {
     // no request left the process. Asserting `pendingMocks()` is empty would have
     // been vacuous here — no interceptor, and setupNock's afterEach cleans them
     // anyway, so it reads as `[]` regardless of what the SDK does.
-    const scope = nock(ORIGIN).post(feedPath('f')).reply(200, {});
+    const scope = nock(ORIGIN).post(TRACK_PATH).reply(200, {});
     await expect(
       c.recommend({ userId: 'u1', feedId: 'f', fields: ['id'] }),
     ).rejects.toThrow(/client is closed/);
@@ -178,10 +178,7 @@ describe('audit destroy() with a proxy configured', () => {
     process.env.HTTPS_PROXY = 'http://127.0.0.1:1';
     try {
       const c = Intempt.init({
-        org: 'o',
-        project: 'p',
-        apiKey: 'a.b',
-        sourceId: '1',
+        token: SHORT_TOKEN,
         logger: testLogger(),
       });
       await c.close();

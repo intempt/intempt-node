@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  ORIGIN,
-  TRACK_PATH,
-  TRACK_PATH_NO_SOURCE,
-  client,
-  nock,
-  setupNock,
-} from './helpers';
+import { ORIGIN, TRACK_PATH, client, nock, setupNock } from './helpers';
 
 setupNock();
 
@@ -70,15 +63,9 @@ describe('ingest: identifiers', () => {
 });
 
 describe('ingest: endpoint selection', () => {
-  it('uses /sources/{id}/track when a sourceId is configured', async () => {
+  it('posts to the token-authenticated /v1/track route', async () => {
     const scope = nock(ORIGIN).post(TRACK_PATH).reply(200, '');
     await client().track('purchase', { userId: 'u1' });
-    scope.done();
-  });
-
-  it('uses /track when no sourceId is configured', async () => {
-    const scope = nock(ORIGIN).post(TRACK_PATH_NO_SOURCE).reply(200, '');
-    await client({ sourceId: undefined }).track('purchase', { userId: 'u1' });
     scope.done();
   });
 });

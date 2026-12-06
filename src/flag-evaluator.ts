@@ -235,17 +235,8 @@ const FALLBACK_KINDS: ReadonlySet<FlagErrorKind> = new Set([
  * The identity the server buckets on: source + profile when both are present, else the user
  * (`Identification.hasProfile`). JSON-encoded so no key/id pair can collide with another.
  */
-function cacheKey(
-  key: string,
-  context: FlagContext,
-  sourceId: string | undefined,
-): string {
-  const profileId = context.profileId;
-  return typeof profileId === 'string' &&
-    profileId.trim() !== '' &&
-    sourceId !== undefined
-    ? JSON.stringify([key, 'profile', sourceId, profileId])
-    : JSON.stringify([key, 'user', context.userId]);
+function cacheKey(key: string, context: FlagContext): string {
+  return JSON.stringify([key, 'user', context.userId]);
 }
 
 /** The detail for an answered (or cached) flag, with the F30 type check against the default. */
@@ -287,11 +278,17 @@ export class Flags {
     this.#deps = deps;
     this.#cacheMax = deps.cacheMax ?? CACHE_MAX;
     this.#stream = new FlagStream({
-      open: (handlers) =>
-        deps.transport.openStream(
-          deps.transport.projectPath(FLAG_ROUTES.stream),
-          handlers,
-        ),
+      open: (handlers) => {
+        try {
+          return deps.transport.openStream(
+            deps.transport.pendingRoute('flags.stream'),
+            handlers,
+          );
+        } catch {
+          queueMicrotask(handlers.onClose);
+          return { close: () => undefined };
+        }
+      },
       onChange: (keys) => this.#drop(keys),
       onState: (connected) => {
         if (connected) this.#connectedAt = Date.now();
@@ -372,7 +369,7 @@ export class Flags {
     // bounded by flagTimeout; past that it goes ahead untrusted (flag-stream-cache-F10).
     const opening = this.#stream.firstOpen(this.#deps.config().flagTimeout);
     if (opening !== undefined) await opening;
-    const id = cacheKey(key, context, this.#deps.config().sourceId);
+    const id = cacheKey(key, context);
     const exposing = options?.disableExposure !== true;
     const session = sessionOf(context);
     const fresh = this.#fresh(id, exposing, session);
@@ -579,18 +576,16 @@ export class Flags {
    */
   #answerable(context: FlagContext, key: string | null): boolean {
     const present = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
-    const { sourceId } = this.#deps.config();
 
     if (present(context?.userId)) return true;
-    if (present(context?.profileId) && present(sourceId)) return true;
 
     const hadAccountOnly = present(
       (context as { accountId?: string } | undefined)?.accountId,
     );
     this.#warnOnce(
       `identity:${key}`,
-      `[intempt] flag "${key ?? '(allFlags)'}": context needs either userId, or profileId ` +
-        'together with a sourceId configured on the client; returning the default' +
+      `[intempt] flag "${key ?? '(allFlags)'}": context needs a userId; ` +
+        'returning the default' +
         (hadAccountOnly
           ? '. accountId is not an identifier the serving endpoint accepts'
           : ''),
@@ -666,12 +661,12 @@ export class Flags {
    * and quiet after, instead of one warn per request that operators learn to filter.
    */
   #failed(error: FlagError, cause: unknown): FlagError {
-    const { logger, sourceId, onFlagError } = this.#deps.config();
+    const { logger, onFlagError } = this.#deps.config();
     if (error.kind === 'auth' && !this.#authLogged) {
       this.#authLogged = true;
       logger.error(
-        `[intempt] flag evaluation refused with ${error.status}: check the API key ` +
-          `(prefix ${this.#deps.keyPrefix}) and sourceId ${sourceId ?? '(none)'}; serving defaults`,
+        `[intempt] flag evaluation refused with ${error.status}: check the source token ` +
+          `(${this.#deps.keyPrefix}); serving defaults`,
       );
     } else if (error.kind === 'auth') {
       logger.debug(
@@ -698,12 +693,10 @@ export class Flags {
    * `context`: `#answerable` has already rejected an absent one.
    */
   #request(context: FlagContext): Record<string, unknown> {
-    const { sourceId } = this.#deps.config();
     return {
       identification: compact({
         userId: context.userId,
         profileId: context.profileId,
-        sourceId,
       }),
       device: 'all',
     };
@@ -711,7 +704,7 @@ export class Flags {
 
   #post(route: string, body: Record<string, unknown>): Promise<{ body: unknown }> {
     return this.#deps.transport.post(
-      this.#deps.transport.projectPath(route),
+      this.#deps.transport.pendingRoute(`flags${route}`),
       compact(body),
       {
         timeout: this.#deps.config().flagTimeout,

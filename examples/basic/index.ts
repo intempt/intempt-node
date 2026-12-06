@@ -31,10 +31,7 @@ const env = (...names: string[]): string | undefined => {
 
 function baseConfig(mockHost?: string) {
   return {
-    org: env('INTEMPT_ORGANIZATION_ID', 'INTEMPT_ORG') ?? 'demo-org',
-    project: env('INTEMPT_PROJECT_ID', 'INTEMPT_PROJECT') ?? 'demo-project',
-    apiKey: env('INTEMPT_API_KEY') ?? 'demoprefix.demosecret',
-    sourceId: env('INTEMPT_SOURCE_ID') ?? '1',
+    token: env('INTEMPT_SOURCE_TOKEN') ?? '0123456789abcdefghjkmnpq',
     host: mockHost ?? env('INTEMPT_HOST') ?? 'api.intempt.com',
     protocol: (mockHost ? 'http' : 'https') as 'http' | 'https',
   };

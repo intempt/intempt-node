@@ -45,12 +45,7 @@ customer request path, it belongs in the CLI or MCP server, not here.
 ```ts
 import { Intempt } from 'intempt-nodejs-sdk';
 
-const intempt = Intempt.init({
-  org: 'my-org',
-  project: 'my-project',
-  apiKey: process.env.INTEMPT_API_KEY!, // "<prefix>.<secret>"
-  sourceId: '684508596718616576',
-});
+const intempt = Intempt.init(process.env.INTEMPT_SOURCE_TOKEN!); // the 24-character source token
 
 await intempt.track('purchase', {
   userId: 'user@example.com',
@@ -99,10 +94,7 @@ failed `recommend`.
 
 ```ts
 Intempt.init({
-  org: 'my-org', // required
-  project: 'my-project', // required
-  apiKey: 'prefix.secret', // required, public API key
-  sourceId: '6845...', // optional, see below
+  token: '0123456789abcdefghjkmnpq', // required: the source token, the only credential
 
   host: 'api.intempt.com', // 'host' or 'host:port'
   protocol: 'https',
@@ -122,12 +114,17 @@ Intempt.init({
 });
 ```
 
-`sourceId` selects the ingestion source. With it, events go to
-`/sources/{sourceId}/track`; without it, to `/track`. It is also required by the
-API for consent records that identify a person by `profileId`.
+`token` is the 24-character source token created with the source (lowercase Crockford base32, no
+dots). `Intempt.init(token)` is the short form. The old `org`, `project`, `apiKey` and `sourceId`
+options are gone and throw. Events go to `POST <host><path>/v1/track` with
+`Authorization: Source <token>`; nothing else is built on the old `/track` routes.
 
-Call `setConfig()` to change any of these on a live client, except `org`,
-`project`, `apiKey`, `sourceId`, `batch`, `keepAlive`, `agent` and `streamAgent`. The last three
+**Not available in this version:** `choose`, `recommend`, `consent.*` and the flag reads have no
+route for the source token yet. `choose` and the flag reads serve their defaults and log a warning;
+`recommend` rejects and `consent.*` resolve `false`, each with `IntemptRouteUnavailableError`. No request is sent.
+
+Call `setConfig()` to change any of these on a live client, except `token`,
+`batch`, `keepAlive`, `agent` and `streamAgent`. The last three
 are fixed because the HTTP agents are built once at construction; the type rejects
 them, so it is a compile error rather than a runtime surprise.
 
@@ -269,7 +266,7 @@ flags entry alone, without the batcher:
 
 ```ts
 import { IntemptFlags } from 'intempt-nodejs-sdk/flags';
-const flags = IntemptFlags.init({ org, project, apiKey, sourceId });
+const flags = IntemptFlags.init({ token });
 ```
 
 ### Experiments and personalizations
@@ -318,10 +315,7 @@ Off by default. Turn it on for a long-lived, high-volume process:
 
 ```ts
 const intempt = Intempt.init({
-  org,
-  project,
-  apiKey,
-  sourceId,
+  token,
   batch: {
     size: 50, // buffered events that trigger a flush
     flushMs: 5_000, // idle time before a flush
@@ -436,34 +430,16 @@ Every request carries `X-Intempt-Lib: intempt-node/<version>`, so a bad batch
 can be traced to an SDK version. Nothing is added to the event payload: a new
 payload field could affect a downstream event schema, and a header cannot.
 
-## Migrating from 1.x
+## Migrating from 5.x
 
-`new SDK(...)` still works, forwards to the new client, and warns once. It will
-be removed in 3.0.0.
-
-```ts
-const sdk = new SDK(org, project, apiKey, sourceId);
-const client = sdk.v2; // the 2.x client, for incremental migration
-```
-
-Breaking changes to expect:
-
-| 1.x                                         | 2.x                                       |
-| ------------------------------------------- | ----------------------------------------- |
-| `?apiKey=` query parameter                  | `Authorization: Basic` header             |
-| invalid input warns and resolves            | rejects                                   |
-| product helpers return `{ error: true }`    | reject on invalid input                   |
-| `trackingClient` and friends                | removed                                   |
-| `NODE_ENV=test` targets staging             | `host` is configuration                   |
-| `optOut()` gates tracking only              | gates every write                         |
-| consent timestamp in milliseconds           | seconds, as the API expects               |
-| `profileId` required                        | any one identifier                        |
-| `choosePersonalizationsByGroups` and 3 more | throw — use `choose()` or `variation()`   |
-| `recommendation(...)`                       | `recommend({ userId, feedId, fields })`   |
-| unbounded resend, no flush                  | buffering is opt-in, with `flush`/`close` |
-
-A delivery failure on the shim resolves and is logged at error; it never rejects.
-The shim takes no config, so it has no `onDeliveryFailure` listener.
+| 5.x                                         | 6.x                                           |
+| ------------------------------------------- | --------------------------------------------- |
+| `org`, `project`, `apiKey`, `sourceId` init | `Intempt.init(token)`, the short source token |
+| long `a.b.c` source token                   | removed                                       |
+| `Authorization: Basic` / `Source a.b.c`     | `Authorization: Source <token>`               |
+| `/track`, `/sources/{id}/track`             | `POST /v1/track` only                         |
+| `new SDK(...)` 1.x shim                     | removed                                       |
+| `choose`, `recommend`, `consent.*`, flags   | no route yet; see Configuration               |
 
 ## Not in this SDK
 

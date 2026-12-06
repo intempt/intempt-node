@@ -11,7 +11,6 @@ import type {
   ResolvedBatchOptions,
   ResolvedConfig,
 } from './types';
-import { parseTokenClaims } from './source-token';
 import { assertLogger, guardLogger } from './utils';
 
 const DEFAULT_CONFIG = {
@@ -67,44 +66,16 @@ function splitHost(host: string): { host: string; port?: number } {
   return { host: hostname, port: parsed };
 }
 
-const LONG_MAX = '9223372036854775807';
-
-/**
- * The backend parses sourceId as a Java long and requires it > 0 (INT-7455). Compared as a
- * string, never through Number(): a 19-digit id is past Number.MAX_SAFE_INTEGER and would round.
- * Equal-length digit strings order lexicographically exactly as they order numerically.
- */
-function isPositiveLong(value: string): boolean {
-  return (
-    /^[1-9][0-9]{0,18}$/.test(value) &&
-    (value.length < LONG_MAX.length || value <= LONG_MAX)
-  );
-}
+const REMOVED_OPTIONS = ['org', 'project', 'apiKey', 'sourceId'] as const;
 
 export function resolveConfig(config: IntemptConfig): ResolvedConfig {
   if (!config || typeof config !== 'object') {
-    throw new TypeError('Intempt.init requires a config object');
+    throw new TypeError('Intempt.init requires the source token');
   }
-  const claims = config.token !== undefined ? parseTokenClaims(config.token) : undefined;
-  if (claims === undefined) {
-    for (const field of ['org', 'project', 'apiKey'] as const) {
-      const value = config[field];
-      if (typeof value !== 'string' || value.trim() === '') {
-        throw new TypeError(`Intempt.init: "${field}" is required`);
-      }
-    }
-  }
-  const org = claims?.org ?? (config.org as string);
-  const project = claims?.project ?? (config.project as string);
-  const configuredSourceId = claims?.source ?? config.sourceId;
-  if (configuredSourceId !== undefined) {
-    const sourceId = String(configuredSourceId);
-    if (sourceId.trim() === '') {
-      throw new TypeError('Intempt.init: "sourceId" must not be empty when provided');
-    }
-    if (!isPositiveLong(sourceId)) {
+  for (const option of REMOVED_OPTIONS) {
+    if ((config as unknown as Record<string, unknown>)[option] !== undefined) {
       throw new TypeError(
-        'Intempt.init: "sourceId" must be a positive 64-bit integer, as a string of digits',
+        `Intempt.init: "${option}" is no longer supported; pass only the source token`,
       );
     }
   }
@@ -148,9 +119,6 @@ export function resolveConfig(config: IntemptConfig): ResolvedConfig {
   const { host, port } = splitHost(config.host ?? DEFAULT_CONFIG.host);
 
   return {
-    org,
-    project,
-    ...(configuredSourceId !== undefined ? { sourceId: configuredSourceId } : {}),
     host,
     ...(port !== undefined ? { port } : {}),
     protocol,
@@ -182,16 +150,7 @@ export function mergeConfig(
   patch: Partial<
     Omit<
       IntemptConfig,
-      | 'org'
-      | 'project'
-      | 'apiKey'
-      | 'token'
-      | 'sourceId'
-      | 'batch'
-      | 'keepAlive'
-      | 'agent'
-      | 'streamAgent'
-      | 'onDeliveryFailure'
+      'token' | 'batch' | 'keepAlive' | 'agent' | 'streamAgent' | 'onDeliveryFailure'
     >
   >,
 ): ResolvedConfig {

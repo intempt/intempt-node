@@ -1,5 +1,5 @@
 import { mergeConfig, resolveConfig } from './config';
-import { credentialsFor } from './source-token';
+import { SourceTokenCredentials } from './source-token';
 import { Transport } from './transport';
 import { Batcher } from './batcher';
 import type { FlushResult } from './batcher';
@@ -38,7 +38,7 @@ export class IntemptClient {
 
   constructor(config: IntemptConfig) {
     this.#resolved = resolveConfig(config);
-    const credentials = credentialsFor(config);
+    const credentials = new SourceTokenCredentials(config?.token);
     this.#transport = new Transport(this.#resolved, credentials);
 
     const configRef = (): ResolvedConfig => this.#resolved;
@@ -79,7 +79,7 @@ export class IntemptClient {
     this.#flags = new Flags({
       transport: this.#transport,
       config: configRef,
-      keyPrefix: credentials.prefix,
+      keyPrefix: 'source',
     });
     this.#choose = new Choose({ transport: this.#transport, config: configRef });
   }
@@ -301,16 +301,7 @@ export class IntemptClient {
     patch: Partial<
       Omit<
         IntemptConfig,
-        | 'org'
-        | 'project'
-        | 'apiKey'
-        | 'token'
-        | 'sourceId'
-        | 'batch'
-        | 'keepAlive'
-        | 'agent'
-        | 'streamAgent'
-        | 'onDeliveryFailure'
+        'token' | 'batch' | 'keepAlive' | 'agent' | 'streamAgent' | 'onDeliveryFailure'
       >
     > & {
       keepAlive?: never;

@@ -23,9 +23,9 @@ export async function startMockApi(): Promise<MockApi> {
       const url = req.url ?? '';
       const auth = req.headers.authorization ?? '';
 
-      if (!auth.startsWith('Basic ')) {
+      if (!auth.startsWith('Source ')) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end('{"error":"expected an Authorization: Basic header"}');
+        res.end('{"error":"expected an Authorization: Source header"}');
         return;
       }
 

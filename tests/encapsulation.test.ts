@@ -1,16 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { SDK } from '../src';
 import { IntemptFlags } from '../src/flags';
-import { API_KEY, ORG, PROJECT, SOURCE, client, setupNock } from './helpers';
+import { SHORT_TOKEN, client, setupNock } from './helpers';
 
 setupNock();
 
 /**
  * TypeScript's `private` is erased at compile time, so a `private readonly`
  * field is a public JS property. Before this suite existed,
- * `client.transport.credentials.toHttpBasicAuth()` returned the Basic value,
- * which base64-decodes straight back to the API secret. Every internal is now a
- * true `#private` field; these tests fail loudly if one is ever demoted.
+ * `client.transport.credentials.toAuthorizationHeader()` returned the source token. Every internal
+ * is now a true `#private` field; these tests fail loudly if one is ever demoted.
  */
 
 const PUBLIC_METHODS = [
@@ -135,15 +133,6 @@ describe('namespaces expose no internals', () => {
   });
 });
 
-describe('the legacy shim exposes no client handle', () => {
-  it('offers v2 as the only way through', () => {
-    const sdk = new SDK(ORG, PROJECT, API_KEY, SOURCE);
-    expect((sdk as unknown as Record<string, unknown>).client).toBeUndefined();
-    expect(Object.keys(sdk)).toEqual([]);
-    expect(typeof sdk.v2.track).toBe('function');
-  });
-});
-
 describe('the credential is unreachable from the public graph', () => {
   it('cannot be walked to from the client', () => {
     const c = client();
@@ -158,8 +147,8 @@ describe('the credential is unreachable from the public graph', () => {
       for (const key of Object.keys(value as object)) {
         const child = (value as Record<string, unknown>)[key];
         if (typeof child === 'object' && child !== null) {
-          const candidate = child as { toHttpBasicAuth?: unknown };
-          if (typeof candidate.toHttpBasicAuth === 'function') {
+          const candidate = child as { toAuthorizationHeader?: unknown };
+          if (typeof candidate.toAuthorizationHeader === 'function') {
             found = true;
             return;
           }
@@ -174,19 +163,13 @@ describe('the credential is unreachable from the public graph', () => {
 
   it('does not serialise into JSON.stringify of the client', () => {
     const c = client();
-    expect(JSON.stringify(c)).not.toContain('sec0123456789abcdef');
-    expect(JSON.stringify(c)).not.toContain(
-      Buffer.from('pfx0123456789abcdef:sec0123456789abcdef').toString('base64'),
-    );
+    expect(JSON.stringify(c)).not.toContain(SHORT_TOKEN);
   });
 });
 
 describe('the flags-only client (F33) exposes only the flag surface', () => {
   const flags = IntemptFlags.init({
-    org: ORG,
-    project: PROJECT,
-    apiKey: API_KEY,
-    sourceId: SOURCE,
+    token: SHORT_TOKEN,
     host: 'api.test.local',
   });
 
@@ -207,6 +190,6 @@ describe('the flags-only client (F33) exposes only the flag surface', () => {
   });
 
   it('does not serialise the credential', () => {
-    expect(JSON.stringify(flags)).not.toContain('sec0123456789abcdef');
+    expect(JSON.stringify(flags)).not.toContain(SHORT_TOKEN);
   });
 });

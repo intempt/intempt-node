@@ -54,20 +54,16 @@ export class Recommend {
       );
     }
 
-    const { sourceId } = this.#deps.config();
     const body = compact({
       id: userId ?? accountId,
       type: userId ? 'user' : 'account',
-      sourceId,
       fields: options.fields,
       limit: options.limit,
       productId: options.productId,
     });
 
     const response = await this.#deps.transport.post(
-      this.#deps.transport.projectPath(
-        `/feeds/${encodeURIComponent(options.feedId)}/data`,
-      ),
+      this.#deps.transport.pendingRoute('recommend'),
       body,
     );
     return response.body;
