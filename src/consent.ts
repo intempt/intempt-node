@@ -55,15 +55,6 @@ export class Consent {
       throw new TypeError('consent: userId must be a non-empty string');
     }
 
-    const { sourceId } = this.#deps.config();
-    // The server rejects a profileId-identified consent record without a source.
-    if (profileId && !sourceId) {
-      throw new TypeError(
-        'consent: sourceId must be configured to record consent by profileId; ' +
-          'pass userId instead, or set sourceId in Intempt.init',
-      );
-    }
-
     // Deliberately NOT gated on opt-out (ruling D-5, INT-7437): a withdrawal must reach the
     // server precisely when the person has opted out. intempt-js consent() does the same.
     this.#deps.assertOpen();
@@ -85,12 +76,6 @@ export class Consent {
       category: options.category,
       profileId,
       userId,
-      // A string, never coerced with Number(). A real sourceId such as
-      // 1841503112918048768 is 19 digits, well past Number.MAX_SAFE_INTEGER, so
-      // Number() would silently round it to 1841503112918048800 and address the
-      // wrong source. The API declares the field with LongFromStringDeserializer
-      // for exactly this reason.
-      sourceId: profileId && sourceId ? String(sourceId) : undefined,
       validUntil: options.validUntil ?? 'unlimited',
       source: LIB_SOURCE,
       email: options.email,
@@ -101,7 +86,16 @@ export class Consent {
     });
 
     // Same failure policy as tracking (CONTRACT-R2 §S1): sent once, never rejects for delivery.
-    const path = this.#deps.transport.projectPath('/consents/data');
+    let path: string;
+    try {
+      path = this.#deps.transport.pendingRoute('consent');
+    } catch (error) {
+      this.#deps
+        .config()
+        .logger.error('[intempt] consent not sent', (error as Error).message);
+      this.#deps.report({ kind: 'dropped', terminal: true, eventCount: 1, eventIds: [] });
+      return false;
+    }
     const outcome = await deliver([], () => this.#deps.transport.post(path, body));
     if (outcome.ok) return true;
     const { failure } = outcome;

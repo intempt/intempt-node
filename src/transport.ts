@@ -11,7 +11,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { Credentials } from './source-token';
+import type { SourceTokenCredentials } from './source-token';
 import type { ResolvedConfig } from './types';
 import { LIB_HEADER, LIB_NAME, LIB_VERSION } from './stamp';
 
@@ -26,6 +26,19 @@ export interface StreamHandlers {
 
 export interface StreamHandle {
   close(): void;
+}
+
+/** The call has no route for the short source token in this version, so nothing was sent. */
+export class IntemptRouteUnavailableError extends Error {
+  readonly call: string;
+
+  constructor(call: string) {
+    super(
+      `${call}: no route for the source token yet; this call is not available in this version`,
+    );
+    this.name = 'IntemptRouteUnavailableError';
+    this.call = call;
+  }
 }
 
 /** A non-2xx response, or a transport failure with no response at all. */
@@ -109,11 +122,11 @@ function parseRetryAfter(value: string | undefined): number | undefined {
  */
 export class Transport {
   #config: ResolvedConfig;
-  readonly #credentials: Credentials;
+  readonly #credentials: SourceTokenCredentials;
   readonly #agents: { http: http.Agent; https: https.Agent } | null;
   readonly #proxyAgent: HttpsProxyAgent<string> | null;
 
-  constructor(config: ResolvedConfig, credentials: Credentials) {
+  constructor(config: ResolvedConfig, credentials: SourceTokenCredentials) {
     this.#config = config;
     this.#credentials = credentials;
 
@@ -149,10 +162,17 @@ export class Transport {
     this.#config = config;
   }
 
-  /** `/v1/{org}/projects/{project}` plus the given suffix. */
-  projectPath(suffix: string): string {
-    const { path, org, project } = this.#config;
-    return `${path}/v1/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}${suffix}`;
+  /** The gateway route for the source token; `/v1/track` is the only one built so far. */
+  gatewayPath(route: 'track'): string {
+    return `${this.#config.path}/v1/${route}`;
+  }
+
+  /**
+   * Calls that used `/v1/{org}/projects/{project}` have no route for the short token yet
+   * (plan.md Decisions 6 Dec, item 7); failing here keeps them from reaching an old route.
+   */
+  pendingRoute(call: string): never {
+    throw new IntemptRouteUnavailableError(call);
   }
 
   /** `timeout` overrides the client-wide one for this request: flag reads use `flagTimeout`. */

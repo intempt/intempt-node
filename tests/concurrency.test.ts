@@ -3,11 +3,8 @@ import https from 'node:https';
 import { describe, expect, it, vi } from 'vitest';
 import { Intempt } from '../src';
 import {
-  API_KEY,
-  ORG,
   ORIGIN,
-  PROJECT,
-  SOURCE,
+  SHORT_TOKEN,
   TRACK_PATH,
   client,
   nock,
@@ -125,7 +122,7 @@ describe('trackBatch concurrency', () => {
   });
 
   it('rejects an invalid maxConcurrentRequests', () => {
-    const base = { org: ORG, project: PROJECT, apiKey: API_KEY, logger: testLogger() };
+    const base = { token: SHORT_TOKEN, logger: testLogger() };
     expect(() => Intempt.init({ ...base, maxConcurrentRequests: 0 })).toThrow(
       /maxConcurrentRequests/,
     );
@@ -142,10 +139,7 @@ describe('custom agent injection', () => {
 
     const scope = nock(ORIGIN).post(TRACK_PATH).reply(200, '');
     const c = Intempt.init({
-      org: ORG,
-      project: PROJECT,
-      apiKey: API_KEY,
-      sourceId: SOURCE,
+      token: SHORT_TOKEN,
       host: 'api.test.local',
       logger: testLogger(),
       agent,
@@ -163,10 +157,7 @@ describe('custom agent injection', () => {
     // port 80 for an https request rather than erroring on the mismatch.
     const logger = testLogger();
     const c = Intempt.init({
-      org: ORG,
-      project: PROJECT,
-      apiKey: API_KEY,
-      sourceId: SOURCE,
+      token: SHORT_TOKEN,
       host: 'api.test.local',
       logger,
       agent: new http.Agent(),
@@ -181,9 +172,7 @@ describe('custom agent injection', () => {
   it('leaves a caller-supplied agent alive after close', async () => {
     const agent = new http.Agent({ keepAlive: true });
     const c = Intempt.init({
-      org: ORG,
-      project: PROJECT,
-      apiKey: API_KEY,
+      token: SHORT_TOKEN,
       host: 'api.test.local',
       logger: testLogger(),
       agent,

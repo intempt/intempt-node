@@ -145,7 +145,7 @@ is vacuous.
 Roughly 190 lines derive from
 [mixpanel-node](https://github.com/mixpanel/mixpanel-node) (MIT, Carl Sverre).
 `NOTICE` records what is verbatim versus adapted, per file. Keep it accurate when
-touching `config.ts`, `credentials.ts`, `transport.ts`, `stamp.ts`, `utils.ts` or
+touching `config.ts`, `transport.ts`, `stamp.ts`, `utils.ts` or
 the batch-ceiling logic in `batcher.ts`.
 
 ## Known platform issues, not SDK bugs

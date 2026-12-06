@@ -1,18 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Intempt } from '../src';
-import {
-  API_KEY,
-  HOST,
-  ORG,
-  ORIGIN,
-  PROJECT,
-  SOURCE,
-  TRACK_PATH,
-  client,
-  nock,
-  setupNock,
-  postError,
-} from './helpers';
+import { HOST, ORIGIN, TRACK_PATH, client, nock, setupNock, postError } from './helpers';
 
 setupNock();
 
@@ -23,43 +11,6 @@ setupNock();
  * difference between a loud TypeError and a request addressed to the wrong place.
  */
 
-describe('a platform id is never put through Number()', () => {
-  it('sends a 19-digit sourceId in the path exactly as given', async () => {
-    // The rule that produced this test: Number('1841710181319290880') rounds to
-    // 1841710181319290900, which addresses a different source. Nothing in the
-    // suite pinned the coercion, so `String(...)` could have become `Number(...)`
-    // unnoticed.
-    const snowflake = '1841710181319290880';
-    let path: string | undefined;
-    nock(ORIGIN)
-      .post(`/v1/${ORG}/projects/${PROJECT}/sources/${snowflake}/track`)
-      .reply(200, function () {
-        path = this.req.path;
-        return '';
-      });
-
-    await client({ sourceId: snowflake }).track('purchase', { userId: 'u1' });
-
-    expect(path).toContain(snowflake);
-    // The decisive assertion: the digits survive intact rather than rounding.
-    expect(path).not.toContain('1841710181319290900');
-  });
-
-  it('rejects a sourceId that is only whitespace', async () => {
-    // `String(x).trim() === ''` catches this; dropping the trim does not.
-    expect(() =>
-      Intempt.init({ org: ORG, project: PROJECT, apiKey: API_KEY, sourceId: '   ' }),
-    ).toThrow(/"sourceId" must not be empty when provided/);
-  });
-
-  it('omits sourceId from the resolved config when it was not provided', async () => {
-    // A key present with an undefined value reads as "configured to nothing",
-    // which is not the same as absent, and the track path branches on it.
-    const c = client({ sourceId: undefined });
-    expect(Object.keys(c.config)).not.toContain('sourceId');
-  });
-});
-
 describe('init rejects a config that is not an object', () => {
   it.each([
     ['null', null],
@@ -68,24 +19,14 @@ describe('init rejects a config that is not an object', () => {
     // A check of "falsy AND not an object" is satisfied by nothing, so every one
     // of these would sail through and fail later with an unrelated error.
     expect(() => Intempt.init(value as never)).toThrow(
-      /Intempt\.init requires a config object/,
+      /Intempt\.init requires the source token/,
     );
   });
 
   it('treats a string as a source token, so a malformed one names the token format', () => {
     // init(token) is the token form (C-7.2): a string is no longer "not a config object".
-    expect(() => Intempt.init('org/project' as never)).toThrow(/Malformed source token/);
-  });
-
-  it.each(['org', 'project', 'apiKey'])('names %s when it is missing', (field) => {
-    const base: Record<string, unknown> = {
-      org: ORG,
-      project: PROJECT,
-      apiKey: API_KEY,
-    };
-    delete base[field];
-    expect(() => Intempt.init(base as never)).toThrow(
-      new RegExp(`Intempt\\.init: "${field}" is required`),
+    expect(() => Intempt.init('org/project' as never)).toThrow(
+      /must be the 24-character source token/,
     );
   });
 });
@@ -293,25 +234,5 @@ describe('chunk refuses a size that cannot make progress', () => {
 
     expect(widths.reduce((a, b) => a + b, 0)).toBe(5);
     expect(Math.max(...widths)).toBe(2);
-  });
-});
-
-describe('the deprecated shim still resolves the same config', () => {
-  it('carries org, project and sourceId through to the wire', async () => {
-    const { SDK } = await import('../src');
-    let path: string | undefined;
-    nock(ORIGIN)
-      .post(TRACK_PATH)
-      .reply(200, function () {
-        path = this.req.path;
-        return '';
-      });
-
-    const sdk = new SDK(ORG, PROJECT, API_KEY, SOURCE);
-    sdk.v2.setConfig({ host: HOST });
-    await sdk.v2.track('purchase', { userId: 'u1' });
-
-    expect(path).toBe(TRACK_PATH);
-    await sdk.close();
   });
 });

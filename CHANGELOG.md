@@ -3,6 +3,23 @@
 All notable changes to this package are documented here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [6.0.0] - 2026-12-06
+
+### Changed
+
+- **BREAKING: `Intempt.init` takes only the short source token** (24 chars, lowercase Crockford
+  base32, no dots; contracts.md C-7.2b). `org`, `project`, `apiKey` and `sourceId` are removed and
+  throw; the long `a.b.c` source token is no longer parsed.
+- **BREAKING: track goes only to `POST /v1/track`** with `Authorization: Source <token>`. `/track`
+  and `/sources/{id}/track` are removed.
+- **BREAKING: the 1.x `SDK` shim, `ApiKeyCredentials` and `parseTokenClaims` are removed.**
+
+### Removed (until the gateway has a route for the source token)
+
+- `choose`, `recommend`, `consent.*` and the flag reads send no request. `choose` and the flag
+  reads serve their defaults; `recommend` rejects and `consent.*` resolve `false`, with
+  `IntemptRouteUnavailableError`.
+
 ## [5.0.0] - 2026-12-02
 
 ### Added

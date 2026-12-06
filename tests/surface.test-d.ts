@@ -15,7 +15,7 @@
  */
 
 import { Agent } from 'node:http';
-import { Intempt, SDK } from '../src';
+import { Intempt } from '../src';
 import type {
   FlagError,
   FlagErrorCode,
@@ -24,12 +24,7 @@ import type {
   TrackOptions,
 } from '../src';
 
-const client = Intempt.init({
-  org: 'o',
-  project: 'p',
-  apiKey: 'prefix.secret',
-  sourceId: '684508596718616576',
-});
+const client = Intempt.init({ token: '0123456789abcdefghjkmnpq' });
 
 // ---- profileId is not part of the v2 surface, however it arrives ----
 
@@ -99,18 +94,6 @@ void client.track('e', trackable);
 void client.track('e', { accountId: 'acme', properties: { a: 1 } });
 void client.recommend({ userId: 'u1', feedId: '5292', fields: ['id'] });
 
-// The 1.x shim is profileId-first and must keep compiling.
-const sdk = new SDK('o', 'p', 'prefix.secret', '684508596718616576');
-void sdk.track('p1', 'e', { a: 1 });
-void sdk.identify('p1', 'u1');
-void sdk.group('p1', 'acme');
-void sdk.record('p1', 'e', 'u1', 'acme', {});
-void sdk.consents('p1', 'accept');
-void sdk.productAdd('p1', 'sku-1', 1);
-void sdk.productView('p1', 'sku-1');
-void sdk.productOrdered('p1', [{ productId: 'sku-1' }]);
-void sdk.close();
-
 // ---- variationDetail and onFlagError (INT-7454) ----
 
 async function detailIsTyped(): Promise<void> {
@@ -133,7 +116,7 @@ void detailIsTyped;
 
 client.setConfig({ onFlagError: (e: FlagError) => void e.key });
 // @ts-expect-error the hook receives a FlagError, not a string
-Intempt.init({ org: 'o', project: 'p', apiKey: 'a.b', onFlagError: (e: string) => e });
+Intempt.init({ token: '0123456789abcdefghjkmnpq', onFlagError: (e: string) => e });
 
 // ---- disableExposure is a per-read option, not part of who is evaluated (INT-7456) ----
 

@@ -99,16 +99,9 @@ export class Choose {
     });
   }
 
-  /** Same identity rule as the flag routes: a non-blank `userId`, or a `profileId` with a configured `sourceId`. */
   #validate(context: ChooseContext, options: ChooseOptions): void {
-    const { sourceId } = this.#deps.config();
-    if (
-      !present(context?.userId) &&
-      !(present(context?.profileId) && present(sourceId))
-    ) {
-      throw new TypeError(
-        'choose: context needs either userId, or profileId together with a sourceId configured on the client',
-      );
+    if (!present(context?.userId)) {
+      throw new TypeError('choose: context needs a userId');
     }
     for (const [field, values] of [
       ['names', options.names],
@@ -163,12 +156,10 @@ export class Choose {
     context: ChooseContext,
     options: ChooseOptions,
   ): Promise<{ body: unknown }> {
-    const { sourceId } = this.#deps.config();
     const body = compact({
       identification: compact({
         userId: context.userId,
         profileId: context.profileId,
-        sourceId,
       }),
       names: options.names,
       groups: options.groups,
@@ -176,10 +167,8 @@ export class Choose {
       sessionId: context.sessionId,
       exposure: options.disableExposure === true ? false : undefined,
     });
-    return this.#deps.transport.post(
-      this.#deps.transport.projectPath('/optimization/choose-api'),
-      body,
-      { timeout: this.#deps.config().flagTimeout },
-    );
+    return this.#deps.transport.post(this.#deps.transport.pendingRoute('choose'), body, {
+      timeout: this.#deps.config().flagTimeout,
+    });
   }
 }

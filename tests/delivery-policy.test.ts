@@ -208,21 +208,6 @@ describe('direct mode: send once, never reject (INT-7436)', () => {
     await expect(c.track('a', { userId: 'u1' })).resolves.not.toThrow();
     expect(logger.calls.error.length).toBeGreaterThan(0);
   });
-
-  it('consent answered 500 sends once and resolves (S1 covers consent)', async () => {
-    let hits = 0;
-    nock(ORIGIN)
-      .post(/consents\/data/)
-      .times(2)
-      .reply(() => {
-        hits += 1;
-        return [500, ''];
-      });
-    const c = client();
-
-    await expect(c.consent.grant({ userId: 'u1' })).resolves.toBe(false);
-    expect(hits).toBe(1);
-  });
 });
 
 /**

@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Intempt } from '../src';
 import {
-  API_KEY,
   HOST,
-  ORG,
+  SHORT_TOKEN,
   ORIGIN,
-  PROJECT,
   TRACK_PATH,
   client,
   nock,
@@ -15,56 +13,20 @@ import {
 
 setupNock();
 
-const base = { org: ORG, project: PROJECT, apiKey: API_KEY };
+const base = { token: SHORT_TOKEN };
 
 describe('config: required fields', () => {
-  it.each(['org', 'project', 'apiKey'])('rejects a missing %s', (field) => {
-    const config: Record<string, unknown> = { ...base };
-    delete config[field];
-    expect(() => Intempt.init(config as never)).toThrow(
-      new RegExp(`"${field}" is required`),
-    );
+  it('rejects a missing token', () => {
+    expect(() => Intempt.init({} as never)).toThrow(/"token" .*is required/);
   });
 
-  it.each(['', '   '])('rejects a blank required field (%j)', (value) => {
-    expect(() => Intempt.init({ ...base, org: value })).toThrow(/"org" is required/);
+  it.each(['', '   '])('rejects a blank token (%j)', (token) => {
+    expect(() => Intempt.init({ token })).toThrow(/24-character source token/);
   });
 
   it('rejects a non-object config', () => {
-    expect(() => Intempt.init(undefined as never)).toThrow(/requires a config object/);
+    expect(() => Intempt.init(undefined as never)).toThrow(/requires the source token/);
   });
-
-  it('rejects an empty sourceId when the key is present', () => {
-    expect(() => Intempt.init({ ...base, sourceId: '' })).toThrow(/sourceId/);
-  });
-});
-
-// INT-7455: the backend parses sourceId as a positive Java long; anything else failed every call
-// silently instead of failing init.
-describe('config: sourceId must be a positive 64-bit integer string', () => {
-  it.each([
-    'abc',
-    '12a',
-    '0',
-    '01',
-    '-5',
-    ' 1',
-    '1\n',
-    '1.5',
-    '9223372036854775808',
-    '12345678901234567890',
-  ])('rejects %j', (sourceId) => {
-    expect(() => Intempt.init({ ...base, sourceId })).toThrow(
-      /"sourceId" must be a positive 64-bit integer/,
-    );
-  });
-
-  it.each(['1', '1841503112918048768', '9223372036854775807'])(
-    'accepts %j and keeps every digit',
-    (sourceId) => {
-      expect(Intempt.init({ ...base, sourceId }).config.sourceId).toBe(sourceId);
-    },
-  );
 });
 
 describe('config: defaults', () => {
@@ -234,20 +196,6 @@ describe('config: path prefix', () => {
   it('prepends a configured path before /v1', async () => {
     const scope = nock(ORIGIN).post(`/gw${TRACK_PATH}`).reply(200, '');
     await client({ path: '/gw' }).track('purchase', { userId: 'u1' });
-    scope.done();
-  });
-
-  it('url-encodes org and project', async () => {
-    const scope = nock(ORIGIN).post('/v1/a%20co/projects/my%2Fproj/track').reply(200, '');
-
-    await Intempt.init({
-      org: 'a co',
-      project: 'my/proj',
-      apiKey: API_KEY,
-      host: HOST,
-      logger: testLogger(),
-    }).track('purchase', { userId: 'u1' });
-
     scope.done();
   });
 });

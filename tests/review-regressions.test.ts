@@ -3,8 +3,8 @@ import { Intempt } from '../src';
 import {
   ORIGIN,
   TRACK_PATH,
+  SHORT_TOKEN,
   client,
-  feedPath,
   nock,
   setupNock,
   testLogger,
@@ -16,42 +16,14 @@ setupNock();
  * One test per defect found by the code review of PR #19, so none can return.
  */
 
-describe('regression: recommend must not let an empty userId beat accountId', () => {
-  it('sends the account, not an empty id', async () => {
-    const bodies: Record<string, unknown>[] = [];
-    nock(ORIGIN)
-      .post(feedPath('f'), (b: Record<string, unknown>) => {
-        bodies.push(b);
-        return true;
-      })
-      .reply(200, {});
-
-    await client().recommend({
-      userId: '',
-      accountId: 'acct-1',
-      feedId: 'f',
-      fields: ['id'],
-    });
-
-    expect(bodies[0]!.id).toBe('acct-1');
-    expect(bodies[0]!.type).toBe('account');
-  });
-
-  it('rejects when both are blank', async () => {
-    await expect(
-      client().recommend({ userId: '  ', accountId: '', feedId: 'f', fields: ['id'] }),
-    ).rejects.toThrow(/one of userId or accountId/);
-  });
-});
-
 describe('regression: blank identifiers never reach the wire', () => {
-  it.each([
-    ['group accountId', () => client().group({ userId: 'u', accountId: '   ' })],
-    ['consent userId', () => client().consent.grant({ userId: '   ' })],
-  ])('%s', async (_label, call) => {
-    await expect(call()).rejects.toThrow(/non-empty string/);
-    expect(nock.pendingMocks()).toEqual([]);
-  });
+  it.each([['group accountId', () => client().group({ userId: 'u', accountId: '   ' })]])(
+    '%s',
+    async (_label, call) => {
+      await expect(call()).rejects.toThrow(/non-empty string/);
+      expect(nock.pendingMocks()).toEqual([]);
+    },
+  );
 });
 
 describe('regression: optOut must suppress already-buffered events', () => {
@@ -128,10 +100,7 @@ describe('regression: destroy() releases the agent actually in use', () => {
     process.env.HTTPS_PROXY = 'http://127.0.0.1:1';
     try {
       const c = Intempt.init({
-        org: 'o',
-        project: 'p',
-        apiKey: 'a.b',
-        sourceId: '1',
+        token: SHORT_TOKEN,
         logger: testLogger(),
       });
       await expect(c.close()).resolves.toEqual({ sent: 0, failed: 0 });

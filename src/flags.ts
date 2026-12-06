@@ -1,6 +1,6 @@
 import type { IntemptConfig } from './types';
 import { resolveConfig } from './config';
-import { credentialsFor } from './source-token';
+import { SourceTokenCredentials } from './source-token';
 import { IntemptApiError, Transport } from './transport';
 import { Flags } from './flag-evaluator';
 import type { FlagContext, FlagDetail, VariationOptions } from './flag-evaluator';
@@ -40,12 +40,12 @@ export class IntemptFlagsClient {
 
   constructor(config: IntemptFlagsConfig) {
     const resolved = resolveConfig(config);
-    const credentials = credentialsFor(config);
+    const credentials = new SourceTokenCredentials(config?.token);
     this.#transport = new Transport(resolved, credentials);
     this.#flags = new Flags({
       transport: this.#transport,
       config: () => resolved,
-      keyPrefix: credentials.prefix,
+      keyPrefix: 'source',
     });
   }
 

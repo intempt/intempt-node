@@ -23,7 +23,7 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   error points at `choose()`). An experiment key on `/flags/evaluate` is a 404 and returns the
   caller's default. The evaluator lives in `src/flag-evaluator.ts` (internal) and the
   public entry in `src/flags.ts`, published alone as `intempt-nodejs-sdk/flags`. Both import only
-  the shared core (config, credentials, transport, utils, types);
+  the shared core (config, source-token, transport, utils, types);
   `tests/flags-standalone.test.ts` runs the entry with tracking deleted.
 - **`defaultValue` is REQUIRED, everywhere, and is never optional.** It is what a caller receives on
   a network failure, a timeout, an unknown key or a malformed response. A flag SDK that throws when
@@ -115,10 +115,10 @@ A divergence here does not fail any test; it ingests cleanly and never appears i
 
 ## Credentials
 
-The evaluation endpoint requires a **server** credential, sent as HTTP **Basic** — not Bearer. A
-public key holds users and accounts and nothing else, and the response describes how every
-experience in the project targets, so a public key is refused there. Never log the credential and
-never put it in a URL.
+The only credential is the 24-character **source token**, sent as `Authorization: Source <token>`
+(contracts.md C-7.2b) — not Basic, not Bearer. It is the whole configuration: the gateway resolves
+the org, project and source from it. In 6.0.0 only `POST /v1/track` accepts it; the flag, choose,
+recommend and consent routes have none yet. Never log the token and never put it in a URL.
 
 ## Node specifics
 

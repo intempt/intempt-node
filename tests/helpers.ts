@@ -2,31 +2,15 @@ import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 import nock from 'nock';
 import { Intempt } from '../src';
 import type { IntemptConfig, Logger } from '../src';
-import { ApiKeyCredentials } from '../src/credentials';
+import { SourceTokenCredentials } from '../src/source-token';
 import { resolveConfig } from '../src/config';
 import { Transport } from '../src/transport';
 
 export const HOST = 'api.test.local';
 export const ORIGIN = `https://${HOST}`;
-export const ORG = 'acme';
-export const PROJECT = 'web';
-export const SOURCE = '684508596718616576';
-export const API_KEY = 'pfx0123456789abcdef.sec0123456789abcdef';
-export const BASIC = Buffer.from('pfx0123456789abcdef:sec0123456789abcdef').toString(
-  'base64',
-);
+export const SHORT_TOKEN = '0123456789abcdefghjkmnpq';
 
-export const TRACK_PATH = `/v1/${ORG}/projects/${PROJECT}/sources/${SOURCE}/track`;
-export const TRACK_PATH_NO_SOURCE = `/v1/${ORG}/projects/${PROJECT}/track`;
-export const CONSENT_PATH = `/v1/${ORG}/projects/${PROJECT}/consents/data`;
-export const CHOOSE_PATH = `/v1/${ORG}/projects/${PROJECT}/optimization/choose-api`;
-export const FLAG_EVALUATE_PATH = `/v1/${ORG}/projects/${PROJECT}/flags/evaluate`;
-export const FLAG_ALL_PATH = `/v1/${ORG}/projects/${PROJECT}/flags/all`;
-export const FLAG_EXPOSE_PATH = `/v1/${ORG}/projects/${PROJECT}/flags/expose`;
-
-export function feedPath(id: string): string {
-  return `/v1/${ORG}/projects/${PROJECT}/feeds/${id}/data`;
-}
+export const TRACK_PATH = '/v1/track';
 
 type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
@@ -61,10 +45,7 @@ export function testLogger(): Logger & { calls: Record<LogLevel, unknown[][]> } 
 
 export function client(overrides: Partial<IntemptConfig> = {}) {
   return Intempt.init({
-    org: ORG,
-    project: PROJECT,
-    apiKey: API_KEY,
-    sourceId: SOURCE,
+    token: SHORT_TOKEN,
     host: HOST,
     logger: testLogger(),
     ...overrides,
@@ -119,18 +100,12 @@ export async function postError(
   body: unknown = { track: [] },
 ): Promise<unknown> {
   const resolved = resolveConfig({
-    org: ORG,
-    project: PROJECT,
-    apiKey: API_KEY,
-    sourceId: SOURCE,
+    token: SHORT_TOKEN,
     host: HOST,
     logger: testLogger(),
     ...overrides,
   });
-  const transport = new Transport(
-    resolved,
-    new ApiKeyCredentials(overrides.apiKey ?? API_KEY),
-  );
+  const transport = new Transport(resolved, new SourceTokenCredentials(SHORT_TOKEN));
   try {
     await transport.post(TRACK_PATH, body);
     return undefined;
