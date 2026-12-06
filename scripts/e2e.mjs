@@ -67,9 +67,9 @@ const PATH_PREFIX = env('INTEMPT_PATH') ?? '';
 const TOKEN = env('INTEMPT_SOURCE_TOKEN');
 
 // Source-resident entities. Absent -> the dependent step is skipped.
-const USER_ID = env('INTEMPT_E2E_USER_ID');
-const ACCOUNT_ID = env('INTEMPT_E2E_ACCOUNT_ID');
-const PRODUCT_ID = env('INTEMPT_E2E_PRODUCT_ID');
+const USER_ID = env('INTEMPT_TEST_USER_ID');
+const ACCOUNT_ID = env('INTEMPT_TEST_ACCOUNT_ID');
+const PRODUCT_ID = env('INTEMPT_TEST_PRODUCT_ID');
 
 if (!TOKEN) {
   console.error('Missing required input: INTEMPT_SOURCE_TOKEN');
@@ -192,7 +192,7 @@ if (PRODUCT_ID) {
 } else {
   // Ingestion accepts unknown product ids with a 201, so sending a fabricated
   // one would look like a pass and prove nothing about commerce.
-  const why = 'INTEMPT_E2E_PRODUCT_ID not set: product must exist in the catalog';
+  const why = 'INTEMPT_TEST_PRODUCT_ID not set: product must exist in the catalog';
   skip('ecommerce.productViewed', why);
   skip('ecommerce.addedToCart', why);
   skip('ecommerce.ordered', why);
