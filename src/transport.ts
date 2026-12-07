@@ -158,7 +158,10 @@ export class Transport {
   async post<T = unknown>(
     path: string,
     body: unknown,
-    { timeout = this.#config.timeout }: { timeout?: number } = {},
+    {
+      timeout = this.#config.timeout,
+      headers,
+    }: { timeout?: number; headers?: Record<string, string> } = {},
   ): Promise<TransportResponse<T>> {
     const payload = Buffer.from(JSON.stringify(body), 'utf8');
     const requestLib = this.#config.protocol === 'https' ? https : http;
@@ -182,6 +185,7 @@ export class Transport {
         'Content-Length': payload.byteLength,
         Authorization: this.#credentials.toAuthorizationHeader(),
         [LIB_HEADER]: `${LIB_NAME}/${LIB_VERSION}`,
+        ...headers,
       },
     };
     if (this.#config.port !== undefined) {

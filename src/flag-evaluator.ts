@@ -1,5 +1,5 @@
 import type { Identifiers, ResolvedConfig } from './types';
-import { compact } from './utils';
+import { compact, visitorHeaders } from './utils';
 import { IntemptApiError } from './transport';
 import type { Transport } from './transport';
 import type { ExposureQueue } from './exposure';
@@ -493,7 +493,7 @@ export class Flags {
             sessionId: sessionOf(context),
             exposure: false,
           }),
-          { timeout: config().flagTimeout },
+          { timeout: config().flagTimeout, headers: visitorHeaders(context) },
         )
       ).body;
     } catch (error) {

@@ -1,5 +1,5 @@
 import type { Identifiers, ResolvedConfig } from './types';
-import { compact } from './utils';
+import { compact, visitorHeaders } from './utils';
 import { IntemptApiError } from './transport';
 import type { Transport } from './transport';
 
@@ -100,6 +100,7 @@ export class ExposureQueue {
       try {
         await transport.post(transport.gatewayPath('expose'), body, {
           timeout: config().flagTimeout,
+          headers: visitorHeaders(group.who.identification),
         });
       } catch (error) {
         this.#failed(error);

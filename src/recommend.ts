@@ -1,5 +1,5 @@
 import type { RecommendOptions, ResolvedConfig } from './types';
-import { compact } from './utils';
+import { compact, visitorHeaders } from './utils';
 import type { Transport } from './transport';
 
 export interface RecommendDeps {
@@ -67,6 +67,7 @@ export class Recommend {
         `feeds/${encodeURIComponent(options.feedId)}/data`,
       ),
       body,
+      { headers: visitorHeaders({ userId }) },
     );
     return response.body;
   }
