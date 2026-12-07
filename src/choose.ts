@@ -1,5 +1,5 @@
 import type { ResolvedConfig } from './types';
-import { compact } from './utils';
+import { compact, visitorHeaders } from './utils';
 import { IntemptApiError } from './transport';
 import type { Transport } from './transport';
 import type { ExposureQueue } from './exposure';
@@ -205,6 +205,7 @@ export class Choose {
     });
     return this.#deps.transport.post(this.#deps.transport.gatewayPath('choose'), body, {
       timeout: this.#deps.config().flagTimeout,
+      headers: visitorHeaders(context),
     });
   }
 }
