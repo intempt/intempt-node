@@ -65,7 +65,7 @@ export class Choose {
 
   async choose(context: ChooseContext, options: ChooseOptions = {}): Promise<Choice[]> {
     this.#validate(context, options);
-    const { logger } = this.#deps.config();
+    const { logger, onFlagError } = this.#deps.config();
 
     let reply: unknown;
     try {
@@ -75,8 +75,16 @@ export class Choose {
       const message = `[intempt] choose: request failed, returning no choices (${
         error instanceof Error ? error.message : String(error)
       })`;
-      if (status === 401 || status === 403) logger.error(message);
-      else logger.warn(message);
+      if (status === 401 || status === 403) {
+        logger.error(message);
+        if (onFlagError) {
+          try {
+            onFlagError({ key: null, kind: 'auth', status });
+          } catch (thrown) {
+            logger.error('[intempt] onFlagError listener threw', thrown);
+          }
+        }
+      } else logger.warn(message);
       return [];
     }
 
