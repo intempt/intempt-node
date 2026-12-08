@@ -106,10 +106,25 @@ export class ExposureQueue {
         });
       } catch (error) {
         this.#failed(error);
+        // Nothing left the machine, so a resend cannot duplicate; a reached or ambiguous failure is
+        // dropped (at-least-once is never promised, Beso 2026-12-08).
+        if (error instanceof IntemptApiError && error.unreached && !this.#closed)
+          this.#requeue(group);
       }
     })();
     this.#inflight.add(run);
     void run.finally(() => this.#inflight.delete(run));
+  }
+
+  #requeue(group: Group): void {
+    const id = JSON.stringify([group.who.identification, group.who.sessionId ?? null]);
+    const queued = this.#groups.get(id);
+    if (queued === undefined) {
+      this.#groups.set(id, group);
+    } else {
+      queued.items.unshift(...group.items);
+    }
+    this.#arm();
   }
 
   #failed(error: unknown): void {

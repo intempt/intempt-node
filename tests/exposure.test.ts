@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import nock from 'nock';
 import { ExposureQueue } from '../src/exposure';
@@ -115,5 +117,53 @@ describe('ExposureQueue', () => {
     await q.flush();
     expect(bodies).toHaveLength(1);
     expect(bodies[0]?.exposures).toEqual([{ experienceId: 1, variantId: 2 }]);
+  });
+
+  it('keeps a batch that never left the machine and sends it on the next flush', async () => {
+    nock.enableNetConnect('127.0.0.1');
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+
+    const config = resolveConfig({
+      token: SHORT_TOKEN,
+      host: `127.0.0.1:${port}`,
+      protocol: 'http',
+      logger: testLogger(),
+    });
+    const transport = new Transport(config, new SourceTokenCredentials(SHORT_TOKEN));
+    const q = new ExposureQueue({ transport, config: () => config, intervalMs: 60_000 });
+    q.add(who, { key: 'f1', variationId: 1 });
+    await q.flush();
+
+    const bodies: Array<{ exposures: Array<{ key: string }> }> = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        bodies.push(JSON.parse(raw));
+        res.writeHead(202).end('{}');
+      });
+    });
+    await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
+    try {
+      await q.flush();
+    } finally {
+      await new Promise((r) => server.close(r));
+      transport.destroy();
+      nock.disableNetConnect();
+    }
+    expect(bodies.map((b) => b.exposures.map((e) => e.key))).toEqual([['f1']]);
+  });
+
+  it('drops a batch the server answered with an error', async () => {
+    capture(500);
+    const { q } = queue();
+    q.add(who, { key: 'f1', variationId: 1 });
+    await q.flush();
+    const bodies = capture(202);
+    await q.flush();
+    expect(bodies).toHaveLength(0);
   });
 });

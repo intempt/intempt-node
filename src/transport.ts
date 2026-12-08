@@ -36,6 +36,11 @@ export class IntemptApiError extends Error {
   readonly cause?: unknown;
   /** The request ran past `timeout`. Without it a timeout reads like any other status-less failure. */
   readonly timedOut: boolean;
+  /**
+   * No byte of the request left the machine (connection refused, DNS failure, connect timeout), so
+   * resending cannot duplicate it. False when the socket was reused or had connected: ambiguous.
+   */
+  readonly unreached: boolean;
 
   constructor(
     message: string,
@@ -45,6 +50,7 @@ export class IntemptApiError extends Error {
       retryAfterMs?: number;
       cause?: unknown;
       timedOut?: boolean;
+      unreached?: boolean;
     } = {},
   ) {
     super(message);
@@ -60,6 +66,7 @@ export class IntemptApiError extends Error {
     this.retryAfterMs = detail.retryAfterMs;
     this.cause = detail.cause;
     this.timedOut = detail.timedOut === true;
+    this.unreached = detail.unreached === true;
   }
 
   /** True for statuses worth retrying: 408, 429, and any 5xx. */
@@ -225,6 +232,9 @@ export class Transport {
       };
 
       let responded = false;
+      // A reused keep-alive socket may already have carried the request, so only a fresh socket that
+      // never connected proves nothing was sent.
+      let connected = true;
       const request = requestLib.request(options, (res) => {
         responded = true;
         const chunks: Buffer[] = [];
@@ -259,11 +269,20 @@ export class Transport {
         });
       });
 
+      request.on('socket', (socket) => {
+        if (socket.connecting) {
+          connected = false;
+          socket.once('connect', () => {
+            connected = true;
+          });
+        }
+      });
+
       request.on('timeout', () => {
         request.destroy(
           new IntemptApiError(
             `Intempt API request timed out after ${options.timeout}ms`,
-            { timedOut: true },
+            { timedOut: true, unreached: !connected },
           ),
         );
       });
@@ -276,6 +295,7 @@ export class Transport {
         const message = error instanceof Error ? error.message : String(error);
         const failure = new IntemptApiError(`Intempt API request failed: ${message}`, {
           cause: error,
+          unreached: !connected && !responded,
         });
         const code = (error as { code?: unknown } | null)?.code;
         if (
