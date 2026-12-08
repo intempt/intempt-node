@@ -25,8 +25,14 @@ function serve() {
         flags: {},
       }),
     );
-  nock(ORIGIN).persist().post('/v1/expose').reply(200, rec({ results: [] }));
-  nock(ORIGIN).persist().post(/\/v1\/feeds\/.*/).reply(200, rec({ items: [] }));
+  nock(ORIGIN)
+    .persist()
+    .post('/v1/expose')
+    .reply(200, rec({ results: [] }));
+  nock(ORIGIN)
+    .persist()
+    .post(/\/v1\/feeds\/.*/)
+    .reply(200, rec({ items: [] }));
   return seen;
 }
 const on = (seen: { path: string; session: unknown }[], p: string) =>
@@ -74,8 +80,8 @@ describe('C-SDK-VISITOR-KEY: X-Intempt-Session is the sha256 of the visitor id',
   it('recommend sends the digest for a user and none for an account', async () => {
     const seen = serve();
     const c = client();
-    await c.recommend({ userId: 'alice', feedId: 4, fields: ['id'] });
-    await c.recommend({ accountId: 'acme', feedId: 4, fields: ['id'] });
+    await c.recommend({ userId: 'alice', feedId: '4', fields: ['id'] });
+    await c.recommend({ accountId: 'acme', feedId: '4', fields: ['id'] });
     await c.close();
     const feeds = seen.filter((s) => s.path.startsWith('/v1/feeds/'));
     expect(feeds.map((s) => s.session)).toEqual([sha('alice'), undefined]);

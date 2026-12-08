@@ -9,14 +9,17 @@ const reply = (status: number) =>
   nock(ORIGIN).persist().post('/v1/choose').reply(status, { error: 'x' });
 
 describe('choose fires onFlagError on a refused key (C-SDK-CHOOSE-AUTH)', () => {
-  it.each([401, 403])('%i reports kind auth with the status and still returns []', async (status) => {
-    reply(status);
-    const seen: FlagError[] = [];
-    const c = client({ onFlagError: (e) => seen.push(e) });
-    expect(await c.choose({ userId: 'u1' }, { names: ['hero'] })).toEqual([]);
-    await c.close();
-    expect(seen).toEqual([{ key: null, kind: 'auth', status }]);
-  });
+  it.each([401, 403])(
+    '%i reports kind auth with the status and still returns []',
+    async (status) => {
+      reply(status);
+      const seen: FlagError[] = [];
+      const c = client({ onFlagError: (e) => seen.push(e) });
+      expect(await c.choose({ userId: 'u1' }, { names: ['hero'] })).toEqual([]);
+      await c.close();
+      expect(seen).toEqual([{ key: null, kind: 'auth', status }]);
+    },
+  );
 
   it('does not fire on a 500', async () => {
     reply(500);
@@ -38,6 +41,9 @@ describe('choose fires onFlagError on a refused key (C-SDK-CHOOSE-AUTH)', () => 
     });
     expect(await c.choose({ userId: 'u1' }, { names: ['hero'] })).toEqual([]);
     await c.close();
-    expect(error).toHaveBeenCalledWith('[intempt] onFlagError listener threw', expect.any(Error));
+    expect(error).toHaveBeenCalledWith(
+      '[intempt] onFlagError listener threw',
+      expect.any(Error),
+    );
   });
 });

@@ -117,7 +117,11 @@ export function visitorHeaders(ids: {
   userId?: string;
   profileId?: string;
 }): Record<string, string> | undefined {
-  const id = ids.userId?.trim() ? ids.userId : ids.profileId?.trim() ? ids.profileId : undefined;
+  const id = ids.userId?.trim()
+    ? ids.userId
+    : ids.profileId?.trim()
+      ? ids.profileId
+      : undefined;
   return id === undefined
     ? undefined
     : { 'X-Intempt-Session': createHash('sha256').update(id).digest('hex') };

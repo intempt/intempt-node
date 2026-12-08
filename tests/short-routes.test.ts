@@ -14,7 +14,7 @@ function mock(path: string, status: number, reply: unknown): { seen: Seen[] } {
   const seen: Seen[] = [];
   nock(ORIGIN)
     .post(path)
-    .reply(status, function (uri, requestBody) {
+    .reply(status, function (_uri, requestBody) {
       seen.push({
         path: this.req.path,
         auth: this.req.headers.authorization as string,
