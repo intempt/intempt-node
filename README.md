@@ -433,14 +433,14 @@ payload field could affect a downstream event schema, and a header cannot.
 
 ## Migrating from 5.x
 
-| 5.x                                         | 6.x                                           |
-| ------------------------------------------- | --------------------------------------------- |
-| `org`, `project`, `apiKey`, `sourceId` init | `Intempt.init(token)`, the short source token |
-| long `a.b.c` source token                   | removed                                       |
-| `Authorization: Basic` / `Source a.b.c`     | `Authorization: Source <token>`               |
-| `/track`, `/sources/{id}/track`             | `POST /v1/track` only                         |
-| `new SDK(...)` 1.x shim                     | removed                                       |
-| `choose`, `recommend`, `consent.*`, flags   | no route yet; see Configuration               |
+| 5.x                                         | 6.x                                                                    |
+| ------------------------------------------- | ---------------------------------------------------------------------- |
+| `org`, `project`, `apiKey`, `sourceId` init | `Intempt.init(token)`, the short source token                          |
+| long `a.b.c` source token                   | removed                                                                |
+| `Authorization: Basic` / `Source a.b.c`     | `Authorization: Source <token>`                                        |
+| `/track`, `/sources/{id}/track`             | `POST /v1/track`                                                       |
+| `new SDK(...)` 1.x shim                     | removed                                                                |
+| `choose`, `recommend`, `consent.*`, flags   | `/v1/choose`, `/v1/feeds/…`, `/v1/consents/data`, `/v1/expose` (6.1.0) |
 
 ## Not in this SDK
 

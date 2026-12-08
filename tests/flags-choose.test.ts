@@ -159,3 +159,39 @@ describe('choose exposes when the body is read', () => {
     expect(exposes).toHaveLength(0);
   });
 });
+
+describe('a profileId-only context is served, not refused (CONVENTIONS: profileId resolves a PROFILE entity)', () => {
+  const p = { profileId: 'p1', sessionId: 's1' };
+
+  it('choose() sends the profileId and returns the choices', async () => {
+    const { chooses } = serve({
+      choices: [{ name: 'hero', body: { a: 1 } }],
+    });
+    const c = client();
+    const choices = await c.choose(p, { names: ['hero'] });
+    expect(choices).toHaveLength(1);
+    expect(chooses[0]?.body.identification).toEqual({ profileId: 'p1' });
+    await c.close();
+  });
+
+  it('a flag read asks the server instead of returning TARGETING_KEY_MISSING', async () => {
+    const { chooses } = serve(flagsReply);
+    const c = client();
+    const detail = await c.variationDetail('f-bool', p, false);
+    expect(detail.value).toBe(true);
+    expect(chooses).toHaveLength(1);
+    expect(chooses[0]?.body.identification).toEqual({ profileId: 'p1' });
+    await c.close();
+  });
+
+  it('the last-known value of one profile is never served to another', async () => {
+    nock(ORIGIN).post('/v1/choose').reply(200, flagsReply);
+    const c = client();
+    expect(await c.variation('f-bool', { profileId: 'p1' }, false)).toBe(true);
+    nock(ORIGIN).post('/v1/choose').reply(503, '');
+    const other = await c.variationDetail('f-bool', { profileId: 'p2' }, false);
+    expect(other.value).toBe(false);
+    expect(other.reason).not.toBe('cached');
+    await c.close();
+  });
+});

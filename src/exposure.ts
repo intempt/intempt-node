@@ -85,8 +85,10 @@ export class ExposureQueue {
     if (this.#closed) return;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = undefined;
-    await this.flush();
+    // Closed before the flush is awaited: an add() during the await would otherwise re-arm the
+    // timer and send after close() resolved.
     this.#closed = true;
+    await this.flush();
   }
 
   #send(group: Group): void {

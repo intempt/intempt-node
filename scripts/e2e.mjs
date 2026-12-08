@@ -6,8 +6,8 @@
  * a loopback server. Neither can catch a wire-format or auth regression.
  *
  * It writes real events through the gateway with the source token. Point it at a source you are
- * happy to write into. Only `POST /v1/track` exists for the source token in 6.0.0, so reads,
- * consent and flags are not exercised.
+ * happy to write into. Only `POST /v1/track` is exercised; choose, flags, expose, recommend and
+ * consent are listed under "NOT verified against the API" in the summary.
  *
  * Every input that must already exist in the project is optional here, and any
  * step needing a missing input is SKIPPED and counted, never quietly passed.
@@ -223,7 +223,14 @@ const count = (state) => results.filter((r) => r.state === state).length;
 console.log(
   `\nRESULT: ${count('PASS')} passed, ${count('FAIL')} failed, ${count('SKIP')} skipped`,
 );
-console.log(
-  'NOT verified against the API: choose, flags, expose, recommend and consent (the gateway has no /v1/choose, /v1/expose, /v1/feeds or /v1/consents route yet).',
-);
+
+const notVerified = [
+  ...results.filter((r) => r.state === 'SKIP').map((r) => [r.name, r.note]),
+  ['choose and flag reads', 'POST /v1/choose is not called by this script'],
+  ['expose', 'POST /v1/expose is not called by this script'],
+  ['recommend', 'POST /v1/feeds/{feedId}/data is not called by this script'],
+  ['consent', 'POST /v1/consents/data is not called by this script'],
+];
+console.log('\nNOT verified against the API:');
+for (const [name, why] of notVerified) console.log(`  - ${name}\n      ${why}`);
 process.exit(count('FAIL') > 0 ? 1 : 0);

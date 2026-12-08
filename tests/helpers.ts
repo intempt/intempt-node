@@ -12,6 +12,10 @@ export const SHORT_TOKEN = '0123456789abcdefghjkmnpq';
 
 export const TRACK_PATH = '/v1/track';
 
+export function feedPath(id: string): string {
+  return `/v1/feeds/${id}/data`;
+}
+
 type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
 /**

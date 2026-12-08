@@ -3,6 +3,7 @@ import { Intempt } from '../src';
 import {
   ORIGIN,
   TRACK_PATH,
+  feedPath,
   client,
   SHORT_TOKEN,
   nock,
@@ -110,7 +111,7 @@ describe('audit the closed-client throw', () => {
     // no request left the process. Asserting `pendingMocks()` is empty would have
     // been vacuous here — no interceptor, and setupNock's afterEach cleans them
     // anyway, so it reads as `[]` regardless of what the SDK does.
-    const scope = nock(ORIGIN).post(TRACK_PATH).reply(200, {});
+    const scope = nock(ORIGIN).post(feedPath('f')).reply(200, {});
     await expect(
       c.recommend({ userId: 'u1', feedId: 'f', fields: ['id'] }),
     ).rejects.toThrow(/client is closed/);

@@ -210,11 +210,11 @@ const FALLBACK_KINDS: ReadonlySet<FlagErrorKind> = new Set([
 ]);
 
 /**
- * The identity the server buckets on: source + profile when both are present, else the user
- * (`Identification.hasProfile`). JSON-encoded so no key/id pair can collide with another.
+ * Both ids are keyed because the server decides which one buckets; a profile-only caller must not
+ * share an entry with another. JSON-encoded so no key/id pair can collide with another.
  */
 function cacheKey(key: string, context: FlagContext): string {
-  return JSON.stringify([key, 'user', context.userId]);
+  return JSON.stringify([key, context.userId ?? null, context.profileId ?? null]);
 }
 
 /** The detail for an answered (or cached) flag, with the F30 type check against the default. */
@@ -431,8 +431,8 @@ export class Flags {
 
   /**
    * Whether the service can resolve this context. The flag routes take choose-api's
-   * `Identification` and answer 400 unless it names a visitor: a non-blank `userId`, or a `sourceId`
-   * with a non-blank `profileId` (`hasAnonymousId`). Checked here so the caller is told why, once
+   * `Identification` and answer 400 unless it names a visitor: a non-blank `userId`, or a non-blank
+   * `profileId` (the gateway supplies the source, C-7.2b). Checked here so the caller is told why, once
    * per key, instead of a 400 per call (S11: TARGETING_KEY_MISSING, never a throw).
    *
    * `accountId` is the trap worth naming: `FlagContext extends Identifiers`, so TypeScript accepts
@@ -441,7 +441,7 @@ export class Flags {
   #answerable(context: FlagContext, key: string | null): boolean {
     const present = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
 
-    if (present(context?.userId)) return true;
+    if (present(context?.userId) || present(context?.profileId)) return true;
 
     const hadAccountOnly = present(
       (context as { accountId?: string } | undefined)?.accountId,

@@ -104,4 +104,16 @@ describe('ExposureQueue', () => {
     expect(bodies.length).toBe(n);
     transport.destroy();
   });
+
+  it('sends nothing for an add() made while close() is still flushing', async () => {
+    const bodies = capture();
+    const { q } = queue();
+    q.add(who, { experienceId: 1, variantId: 2 });
+    const closing = q.close();
+    q.add(who, { experienceId: 3, variantId: 4 });
+    await closing;
+    await q.flush();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.exposures).toEqual([{ experienceId: 1, variantId: 2 }]);
+  });
 });

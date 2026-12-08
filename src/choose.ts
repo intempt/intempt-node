@@ -153,8 +153,8 @@ export class Choose {
   }
 
   #validate(context: ChooseContext, options: ChooseOptions): void {
-    if (!present(context?.userId)) {
-      throw new TypeError('choose: context needs a userId');
+    if (!present(context?.userId) && !present(context?.profileId)) {
+      throw new TypeError('choose: context needs a userId or a profileId');
     }
     for (const [field, values] of [
       ['names', options.names],

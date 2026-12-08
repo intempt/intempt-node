@@ -98,8 +98,10 @@ A divergence here does not fail any test; it ingests cleanly and never appears i
 
 The only credential is the 24-character **source token**, sent as `Authorization: Source <token>`
 (contracts.md C-7.2b) — not Basic, not Bearer. It is the whole configuration: the gateway resolves
-the org, project and source from it. In 6.0.0 only `POST /v1/track` accepts it; the flag, choose,
-recommend and consent routes have none yet. Never log the token and never put it in a URL.
+the org, project and source from it. 6.1.0 sends it to `/v1/track`, `/v1/choose` (flags included),
+`/v1/expose`, `/v1/feeds/{feedId}/data` and `/v1/consents/data`, the routes C-7.2b specifies; only
+`/v1/track` is exercised against a real gateway (`scripts/e2e.mjs`), the rest is UNVERIFIED live.
+Never log the token and never put it in a URL.
 
 ## Node specifics
 
