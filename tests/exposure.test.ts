@@ -157,6 +157,73 @@ describe('ExposureQueue', () => {
     expect(bodies.map((b) => b.exposures.map((e) => e.key))).toEqual([['f1']]);
   });
 
+  it('splits a requeued batch merged with new adds into posts of at most 100', async () => {
+    nock.enableNetConnect('127.0.0.1');
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+    const config = resolveConfig({
+      token: SHORT_TOKEN,
+      host: `127.0.0.1:${port}`,
+      protocol: 'http',
+      logger: testLogger(),
+    });
+    const transport = new Transport(config, new SourceTokenCredentials(SHORT_TOKEN));
+    const q = new ExposureQueue({ transport, config: () => config, intervalMs: 60_000 });
+    for (let i = 0; i < 60; i++) q.add(who, { key: `a${i}`, variationId: 1 });
+    const failing = q.flush();
+    for (let i = 0; i < 60; i++) q.add(who, { key: `b${i}`, variationId: 1 });
+    await failing;
+
+    const sizes: number[] = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        sizes.push(JSON.parse(raw).exposures.length);
+        res.writeHead(202).end('{}');
+      });
+    });
+    await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
+    try {
+      await q.flush();
+    } finally {
+      await new Promise((r) => server.close(r));
+      transport.destroy();
+      nock.disableNetConnect();
+    }
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(120);
+  });
+
+  it('stops requeueing an unreached batch after a few attempts and warns once', async () => {
+    nock.enableNetConnect('127.0.0.1');
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+    const logger = testLogger();
+    const config = resolveConfig({
+      token: SHORT_TOKEN,
+      host: `127.0.0.1:${port}`,
+      protocol: 'http',
+      logger,
+    });
+    const transport = new Transport(config, new SourceTokenCredentials(SHORT_TOKEN));
+    const q = new ExposureQueue({ transport, config: () => config, intervalMs: 60_000 });
+    q.add(who, { key: 'f1', variationId: 1 });
+    try {
+      for (let i = 0; i < 6; i++) await q.flush();
+      expect(
+        logger.calls.warn.filter((c) => String(c[0]).includes('dropped')),
+      ).toHaveLength(1);
+    } finally {
+      transport.destroy();
+      nock.disableNetConnect();
+    }
+  });
+
   it('drops a batch the server answered with an error', async () => {
     capture(500);
     const { q } = queue();

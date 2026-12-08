@@ -6,6 +6,8 @@ import type { Transport } from './transport';
 /** C-5.7: one `POST /v1/expose` carries 1..100 items. */
 const MAX_BATCH = 100;
 const DEFAULT_INTERVAL_MS = 1_000;
+/** Re-queues of an unreached batch before it is dropped, so an outage cannot keep the timer alive forever. */
+const MAX_REQUEUES = 3;
 
 export type ExposureItem =
   | {
@@ -30,6 +32,7 @@ export interface ExposureDeps {
 interface Group {
   who: ExposureWho;
   items: ExposureItem[];
+  requeues?: number;
 }
 
 /**
@@ -60,7 +63,7 @@ export class ExposureQueue {
     group.items.push({ ...item });
     if (group.items.length >= MAX_BATCH) {
       this.#groups.delete(id);
-      this.#send(group);
+      this.#dispatch(group);
     }
     this.#arm();
   }
@@ -77,7 +80,7 @@ export class ExposureQueue {
   async flush(): Promise<void> {
     const groups = [...this.#groups.values()];
     this.#groups.clear();
-    for (const group of groups) this.#send(group);
+    for (const group of groups) this.#dispatch(group);
     await Promise.allSettled(this.#inflight);
   }
 
@@ -89,6 +92,12 @@ export class ExposureQueue {
     // timer and send after close() resolved.
     this.#closed = true;
     await this.flush();
+  }
+
+  #dispatch(group: Group): void {
+    for (let i = 0; i < group.items.length; i += MAX_BATCH) {
+      this.#send({ ...group, items: group.items.slice(i, i + MAX_BATCH) });
+    }
   }
 
   #send(group: Group): void {
@@ -118,11 +127,21 @@ export class ExposureQueue {
 
   #requeue(group: Group): void {
     const id = JSON.stringify([group.who.identification, group.who.sessionId ?? null]);
+    const requeues = (group.requeues ?? 0) + 1;
+    if (requeues > MAX_REQUEUES) {
+      this.#deps
+        .config()
+        .logger.warn(
+          `[intempt] ${group.items.length} exposure(s) were dropped: the service stayed unreachable`,
+        );
+      return;
+    }
     const queued = this.#groups.get(id);
     if (queued === undefined) {
-      this.#groups.set(id, group);
+      this.#groups.set(id, { ...group, requeues });
     } else {
       queued.items.unshift(...group.items);
+      queued.requeues = Math.max(queued.requeues ?? 0, requeues);
     }
     this.#arm();
   }
