@@ -6,7 +6,7 @@
  * a loopback server. Neither can catch a wire-format or auth regression.
  *
  * It writes real events through the gateway with the source token. Point it at a source you are
- * happy to write into. Only `POST /v1/track` is exercised; choose, flags, expose, recommend and
+ * happy to write into. `POST /v1/track` is exercised, plus `POST /v1/feeds/{feedId}/data` when a feed id is set; choose, flags, expose and
  * consent are listed under "NOT verified against the API" in the summary.
  *
  * Every input that must already exist in the project is optional here, and any
@@ -70,6 +70,7 @@ const TOKEN = env('INTEMPT_SOURCE_TOKEN');
 const USER_ID = env('INTEMPT_TEST_USER_ID');
 const ACCOUNT_ID = env('INTEMPT_TEST_ACCOUNT_ID');
 const PRODUCT_ID = env('INTEMPT_TEST_PRODUCT_ID');
+const FEED_ID = env('INTEMPT_E2E_FEED_ID', 'INTEMPT_FEED_ID');
 
 if (!TOKEN) {
   console.error('Missing required input: INTEMPT_SOURCE_TOKEN');
@@ -100,6 +101,7 @@ const inputs = [
   ['stable userId', USER_ID, 'identify, track, group'],
   ['accountId (optional)', ACCOUNT_ID, 'group, created automatically if absent'],
   ['productId', PRODUCT_ID, 'ecommerce.*'],
+  ['feed id', FEED_ID, 'recommend'],
 ];
 
 console.log(`\nIntempt SDK contract test: ${PROTOCOL}://${HOST}${PATH_PREFIX}/v1/track`);
@@ -198,6 +200,47 @@ if (PRODUCT_ID) {
   skip('ecommerce.ordered', why);
 }
 
+// --- reads ---------------------------------------------------------------------
+// Experiments and personalizations are absent by design: they resolve a web
+// experience against a page and are served by the browser SDK.
+if (FEED_ID) {
+  const fields = (process.env.INTEMPT_E2E_FEED_FIELDS ?? 'id')
+    .split(',')
+    .map((f) => f.trim());
+
+  // A 200 is the proof, not a non-empty array. A feed id that does not exist in
+  // the project answers 400 "Name is null" — verified with three different bogus
+  // ids — so reaching 200 means the feed resolved and the {id, type} body was
+  // accepted. An empty products array only means this user has no
+  // recommendations right now, which is project state rather than SDK behaviour.
+  await step('recommend (real feed resolves)', async () => {
+    const feed = await intempt.recommend({ userId, feedId: FEED_ID, limit: 3, fields });
+    const rows = Object.values(feed ?? {}).find(Array.isArray) ?? [];
+    return rows.length > 0
+      ? `${rows.length} product(s): ${JSON.stringify(rows).slice(0, 60)}`
+      : '200, feed resolved, no products for this user right now';
+  });
+
+  // Negative control. Without it the 200 above could be vacuous.
+  await step('recommend (unknown feed is rejected)', async () => {
+    const bogus = '90000000';
+    try {
+      await intempt.recommend({ userId, feedId: bogus, limit: 3, fields });
+    } catch (error) {
+      if (error instanceof IntemptApiError && error.status === 400) {
+        return `feed ${bogus} -> 400 as expected, so the 200 above is meaningful`;
+      }
+      throw error;
+    }
+    throw new Error(
+      `feed ${bogus} returned 200; the server is not resolving feed ids, which ` +
+        'makes the positive case above prove nothing',
+    );
+  });
+} else {
+  skip('recommend', 'INTEMPT_E2E_FEED_ID not set — feed must exist');
+}
+
 // Negative control: without it the passes above could be vacuous (a gateway that
 // accepted any token would pass every step).
 await step('wrong token is rejected with 401', async () => {
@@ -228,7 +271,6 @@ const notVerified = [
   ...results.filter((r) => r.state === 'SKIP').map((r) => [r.name, r.note]),
   ['choose and flag reads', 'POST /v1/choose is not called by this script'],
   ['expose', 'POST /v1/expose is not called by this script'],
-  ['recommend', 'POST /v1/feeds/{feedId}/data is not called by this script'],
   ['consent', 'POST /v1/consents/data is not called by this script'],
 ];
 console.log('\nNOT verified against the API:');
