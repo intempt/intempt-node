@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONSENT_PATH, ORIGIN, client, nock, setupNock, testLogger } from './helpers';
+import { ORIGIN, client, nock, setupNock, testLogger } from './helpers';
 
 setupNock();
 
@@ -35,7 +35,7 @@ function consentServer(
 ) {
   let hits = 0;
   for (const reply of replies) {
-    const scope = nock(ORIGIN).post(CONSENT_PATH, () => {
+    const scope = nock(ORIGIN).post('/v1/consents/data', () => {
       hits += 1;
       return true;
     });

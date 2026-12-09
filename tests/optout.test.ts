@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  CONSENT_PATH,
-  ORIGIN,
-  TRACK_PATH,
-  client,
-  feedPath,
-  nock,
-  setupNock,
-} from './helpers';
+import { ORIGIN, TRACK_PATH, client, nock, setupNock } from './helpers';
 
 setupNock();
 
@@ -51,27 +43,6 @@ describe('optOut gates every write path', () => {
     expect(nock.pendingMocks()).toEqual([]);
   });
 
-  it('still sends consent grant and revoke (ruling D-5, INT-7437)', async () => {
-    // Consent is the person's own instruction, not tracking: a withdrawal must reach the server
-    // precisely when they have opted out. intempt-js consent() is not gated on opt-out either.
-    const actions: unknown[] = [];
-    const scope = nock(ORIGIN)
-      .post(CONSENT_PATH, (body: Record<string, unknown>) => {
-        actions.push(body.action);
-        return true;
-      })
-      .times(2)
-      .reply(200, '');
-    const c = client();
-    c.optOut();
-
-    await c.consent.grant({ userId: 'u1' });
-    await c.consent.revoke({ userId: 'u1' });
-
-    scope.done();
-    expect(actions).toEqual(['accept', 'reject']);
-  });
-
   it('still validates arguments while opted out', async () => {
     const c = client();
     c.optOut();
@@ -89,22 +60,6 @@ describe('optOut gates every write path', () => {
     c.optIn();
     await c.track('b', { userId: 'u1' });
     expect(scope.isDone()).toBe(true);
-  });
-});
-
-describe('optOut does not gate reads', () => {
-  it('leaves recommend working', async () => {
-    // It takes an identifier the caller already holds and returns a decision
-    // rather than storing anything, so suppressing it would break
-    // recommendations for a user who only opted out of collection.
-    const feed = nock(ORIGIN).post(feedPath('42')).reply(200, { items: [] });
-
-    const c = client();
-    c.optOut();
-
-    await c.recommend({ userId: 'u1', feedId: '42', limit: 3, fields: ['id'] });
-
-    feed.done();
   });
 });
 
@@ -129,14 +84,6 @@ describe('close', () => {
   it('reports nothing buffered when batching is off', async () => {
     expect(client().buffered).toBe(0);
     await client().flush();
-  });
-});
-
-describe('consent path is separate from track', () => {
-  it('posts to /consents/data', async () => {
-    const scope = nock(ORIGIN).post(CONSENT_PATH).reply(200, '');
-    await client().consent.grant({ userId: 'u1' });
-    scope.done();
   });
 });
 

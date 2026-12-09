@@ -3,8 +3,9 @@ import { Intempt } from '../src';
 import {
   ORIGIN,
   TRACK_PATH,
-  client,
   feedPath,
+  client,
+  SHORT_TOKEN,
   nock,
   setupNock,
   testLogger,
@@ -73,6 +74,29 @@ describe('audit the closed-client throw', () => {
     await expect(c.close()).resolves.toEqual({ sent: 0, failed: 0 });
     await expect(c.flush()).resolves.toEqual({ sent: 0, failed: 0 });
   });
+
+  it.each([
+    [
+      'recommend',
+      (c: ReturnType<typeof client>) =>
+        c.recommend({ userId: 'u1', feedId: 'f', fields: ['id'] }),
+    ],
+    ['choose', (c: ReturnType<typeof client>) => c.choose({ userId: 'u1' })],
+    [
+      'variation',
+      (c: ReturnType<typeof client>) => c.variation('f', { userId: 'u1' }, false),
+    ],
+  ])(
+    'gates the %s read path after close with the closed-client error',
+    async (_name, read) => {
+      const c = client();
+      await c.close();
+      const scope = nock(ORIGIN).persist().post(/.*/).reply(200, {});
+      await expect(read(c)).rejects.toThrow(/client is closed/);
+      expect(scope.isDone()).toBe(false);
+      nock.cleanAll();
+    },
+  );
 
   it('gates the read path after close, like every other method', async () => {
     // This test used to assert the opposite — that recommend() still worked after
@@ -178,10 +202,7 @@ describe('audit destroy() with a proxy configured', () => {
     process.env.HTTPS_PROXY = 'http://127.0.0.1:1';
     try {
       const c = Intempt.init({
-        org: 'o',
-        project: 'p',
-        apiKey: 'a.b',
-        sourceId: '1',
+        token: SHORT_TOKEN,
         logger: testLogger(),
       });
       await c.close();

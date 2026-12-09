@@ -1,17 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  CHOOSE_PATH,
-  FLAG_EVALUATE_PATH,
-  ORIGIN,
-  SOURCE,
-  client,
-  nock,
-  setupNock,
-  testLogger,
-} from './helpers';
-import { SDK } from '../src';
+import { ORIGIN, client, nock, setupNock, testLogger } from './helpers';
 
 setupNock();
+
+const CHOOSE_PATH = '/v1/choose';
+const CONSENT_PATH = '/v1/consents/data';
 
 function capture(reply: unknown, status = 200) {
   const sent: Record<string, unknown>[] = [];
@@ -25,9 +18,13 @@ function capture(reply: unknown, status = 200) {
 }
 
 describe('choose() request', () => {
-  afterEach(() => nock.cleanAll());
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
 
-  it('sends names, groups, sessionId, device and sourceId, and no exposure flag', async () => {
+  it('sends names, groups, sessionId, device and exposure:false, with no sourceId', async () => {
     const sent = capture({ choices: [] });
     const c = client();
     await c.choose(
@@ -38,11 +35,12 @@ describe('choose() request', () => {
 
     expect(sent).toEqual([
       {
-        identification: { userId: 'u-1', sourceId: SOURCE },
+        identification: { userId: 'u-1' },
         names: ['hero', 'promo_2'],
         groups: ['home'],
         device: 'all',
         sessionId: 's-9',
+        exposure: false,
       },
     ]);
   });
@@ -52,43 +50,15 @@ describe('choose() request', () => {
     const c = client();
     await c.choose({ userId: 'u-1', profileId: 'p-1' }, { names: ['hero'] });
     await c.close();
-    expect(sent[0]?.identification).toEqual({
-      userId: 'u-1',
-      profileId: 'p-1',
-      sourceId: SOURCE,
-    });
+    expect(sent[0]?.identification).toEqual({ userId: 'u-1', profileId: 'p-1' });
   });
 
-  it('sends only userId when that is all there is', async () => {
-    const sent = capture({ choices: [] });
-    const c = client();
-    await c.choose({ userId: 'u-1' }, { names: ['hero'] });
-    await c.close();
-    expect(sent[0]?.identification).toEqual({ userId: 'u-1', sourceId: SOURCE });
-  });
-
-  it('accepts a profileId alone when a sourceId is configured', async () => {
+  it('accepts a profileId alone as the identity', async () => {
     const sent = capture({ choices: [] });
     const c = client();
     await c.choose({ profileId: 'p-1' }, { names: ['hero'] });
     await c.close();
-    expect(sent[0]?.identification).toEqual({ profileId: 'p-1', sourceId: SOURCE });
-  });
-
-  it('sends exposure:false only for disableExposure', async () => {
-    const off = capture({ choices: [] });
-    const c = client();
-    await c.choose({ userId: 'u-1' }, { names: ['hero'], disableExposure: true });
-    expect(off[0]?.exposure).toBe(false);
-
-    const on = capture({ choices: [] });
-    await c.choose({ userId: 'u-1' }, { names: ['hero'], disableExposure: false });
-    expect(on[0]).not.toHaveProperty('exposure');
-
-    const none = capture({ choices: [] });
-    await c.choose({ userId: 'u-1' }, { names: ['hero'] });
-    expect(none[0]).not.toHaveProperty('exposure');
-    await c.close();
+    expect(sent[0]?.identification).toEqual({ profileId: 'p-1' });
   });
 
   it('omits names and groups when neither is given, and still sends the request', async () => {
@@ -111,7 +81,11 @@ describe('choose() request', () => {
 });
 
 describe('choose() reply', () => {
-  afterEach(() => nock.cleanAll());
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
 
   it('parses the production reply of name, group and body only', async () => {
     capture({
@@ -171,7 +145,11 @@ describe('choose() reply', () => {
 });
 
 describe('choose() failure resolves []', () => {
-  afterEach(() => nock.cleanAll());
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
 
   it.each([500, 503, 429, 408])(
     'status %i resolves [] and warns once',
@@ -250,6 +228,7 @@ describe('choose() failure resolves []', () => {
     },
   );
 
+  // The onFlagError side of 401/403 is in choose-auth.test.ts; this asserts the log level only.
   it.each([401, 403])('status %i resolves [] and logs at error', async (status) => {
     capture({ error: 'denied' }, status);
     const logger = testLogger();
@@ -271,7 +250,11 @@ describe('choose() failure resolves []', () => {
 });
 
 describe('choose() validation rejects with TypeError', () => {
-  afterEach(() => nock.cleanAll());
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
 
   it.each([
     [{}, 'empty context'],
@@ -285,28 +268,6 @@ describe('choose() validation rejects with TypeError', () => {
       TypeError,
     );
     expect(nock.pendingMocks()).toEqual([]);
-    await c.close();
-  });
-
-  it('profileId without a configured sourceId is not an identity', async () => {
-    const c = client({ sourceId: undefined });
-    await expect(
-      c.choose({ profileId: 'p-1' }, { names: ['hero'] }),
-    ).rejects.toBeInstanceOf(TypeError);
-    await c.close();
-  });
-
-  it('userId alone is enough without a sourceId', async () => {
-    const sent: unknown[] = [];
-    nock(ORIGIN)
-      .post(CHOOSE_PATH, (b) => {
-        sent.push(b);
-        return true;
-      })
-      .reply(200, { choices: [] });
-    const c = client({ sourceId: undefined });
-    await c.choose({ userId: 'u-1' }, { names: ['hero'] });
-    expect(sent).toHaveLength(1);
     await c.close();
   });
 
@@ -363,12 +324,15 @@ describe('choose() validation rejects with TypeError', () => {
 });
 
 describe('choose() messages', () => {
-  afterEach(() => nock.cleanAll());
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
 
   it('names the identity requirement, for an empty and for an absent context', async () => {
     const c = client();
-    const want =
-      /^choose: context needs either userId, or profileId together with a sourceId/;
+    const want = /^choose: context needs a userId or a profileId$/;
     await expect(c.choose({}, { names: ['a'] })).rejects.toThrow(want);
     await expect(c.choose(undefined as never, { names: ['a'] })).rejects.toThrow(want);
     await c.close();
@@ -431,37 +395,73 @@ describe('choose() messages', () => {
   });
 });
 
-describe('one client, two routes', () => {
-  afterEach(() => nock.cleanAll());
+describe('optOut does not gate reads (choose and flags)', () => {
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
 
-  it('variation() hits only /flags/evaluate and choose() only choose-api', async () => {
-    const evaluate = nock(ORIGIN)
-      .post(FLAG_EVALUATE_PATH)
-      .reply(200, { key: 'f', value: true });
-    const choose = nock(ORIGIN).post(CHOOSE_PATH).reply(200, { choices: [] });
+  it('still sends a choose read while opted out', async () => {
+    const scope = nock(ORIGIN)
+      .post(CHOOSE_PATH)
+      .reply(200, { choices: [{ name: 'hero', group: 'home', body: 1 }] });
     const c = client();
+    c.optOut();
 
-    await c.variation('f', { userId: 'u-1' }, false);
-    expect(evaluate.isDone()).toBe(true);
-    expect(choose.isDone()).toBe(false);
+    await expect(c.choose({ userId: 'u1' }, { names: ['hero'] })).resolves.toEqual([
+      { name: 'hero', group: 'home', body: 1 },
+    ]);
+    expect(scope.isDone()).toBe(true);
+    await c.close();
+  });
 
-    await c.choose({ userId: 'u-1' }, { names: ['hero'] });
-    expect(choose.isDone()).toBe(true);
+  it('still sends a flag read while opted out', async () => {
+    const scope = nock(ORIGIN)
+      .post(CHOOSE_PATH)
+      .reply(200, {
+        choices: [],
+        flags: {
+          'f-bool': { value: true, valueType: 'boolean', variationId: 11, variant: 'on' },
+        },
+      });
+    const c = client();
+    c.optOut();
+
+    await expect(
+      c.variation('f-bool', { userId: 'u1' }, false, { disableExposure: true }),
+    ).resolves.toBe(true);
+    expect(scope.isDone()).toBe(true);
     await c.close();
   });
 });
 
-describe('legacy choose helpers point at choose()', () => {
-  it.each([
-    'chooseExperimentsByGroups',
-    'chooseExperimentsByNames',
-    'choosePersonalizationsByGroups',
-    'choosePersonalizationsByNames',
-  ] as const)('%s names choose()', (method) => {
-    const sdk = new SDK('acme', 'web', 'pfx0123456789abcdef.sec0123456789abcdef', SOURCE);
-    expect(() => sdk[method]()).toThrow(/choose\(context, \{ names \| groups \}\)/);
-    expect(() => sdk[method]()).toThrow(/variation\(key, context, defaultValue\)/);
-    expect(() => sdk[method]()).toThrow(/ for flags\.$/);
-    void sdk.close();
+describe('consent is not gated by optOut (ruling D-5, INT-7437)', () => {
+  afterEach(() => {
+    // A failure resolves [] for any cause, so an unmatched mock would pass silently.
+    expect(nock.pendingMocks()).toEqual([]);
+    nock.cleanAll();
+  });
+
+  it('still sends consent grant and revoke while opted out', async () => {
+    // Consent is the person's own instruction, not tracking: a withdrawal must reach the server
+    // precisely when they have opted out.
+    const actions: unknown[] = [];
+    const scope = nock(ORIGIN)
+      .post(CONSENT_PATH, (body: Record<string, unknown>) => {
+        actions.push(body.action);
+        return true;
+      })
+      .times(2)
+      .reply(200, '');
+    const c = client();
+    c.optOut();
+
+    await c.consent.grant({ userId: 'u1' });
+    await c.consent.revoke({ userId: 'u1' });
+
+    scope.done();
+    expect(actions).toEqual(['accept', 'reject']);
+    await c.close();
   });
 });

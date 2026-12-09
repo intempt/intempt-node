@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONSENT_PATH, ORIGIN, SOURCE, client, nock, setupNock } from './helpers';
+import { ORIGIN, client, nock, setupNock } from './helpers';
 
 setupNock();
 
@@ -8,7 +8,7 @@ type Body = Record<string, unknown>;
 function capture(times = 1): Body[] {
   const bodies: Body[] = [];
   nock(ORIGIN)
-    .post(CONSENT_PATH, (body: Body) => {
+    .post('/v1/consents/data', (body: Body) => {
       bodies.push(body);
       return true;
     })
@@ -54,41 +54,12 @@ describe('consent: timestamp units', () => {
 });
 
 describe('consent: identifiers', () => {
-  it('accepts userId alone, with no sourceId needed', async () => {
+  it('accepts userId alone, and sends no sourceId', async () => {
     const bodies = capture();
-    await client({ sourceId: undefined }).consent.grant({ userId: 'u1' });
+    await client().consent.grant({ userId: 'u1' });
 
     expect(bodies[0]!.userId).toBe('u1');
     expect(bodies[0]).not.toHaveProperty('sourceId');
-  });
-
-  it('never rounds a 19-digit snowflake sourceId through Number()', async () => {
-    // A real source id: 19 digits, past Number.MAX_SAFE_INTEGER. Number() would
-    // turn it into ...048800 and address a different source. The API declares
-    // sourceId with LongFromStringDeserializer, so a string is correct.
-    const realSourceId = '1841503112918048768';
-    const bodies = capture();
-
-    await client({ sourceId: realSourceId }).consent.grant({ profileId: 'p1' } as never);
-
-    expect(bodies[0]!.sourceId).toBe(realSourceId);
-    expect(String(bodies[0]!.sourceId)).not.toBe('1841503112918048800');
-  });
-
-  it('sends sourceId when identifying by profileId', async () => {
-    // ConsentService: "Source is required for profileId".
-    const bodies = capture();
-    await client().consent.grant({ profileId: 'p1' } as never);
-
-    expect(bodies[0]!.profileId).toBe('p1');
-    expect(bodies[0]!.sourceId).toBe(SOURCE);
-  });
-
-  it('refuses a profileId consent when no sourceId is configured', async () => {
-    await expect(
-      client({ sourceId: undefined }).consent.grant({ profileId: 'p1' } as never),
-    ).rejects.toThrow(/sourceId must be configured/);
-    expect(nock.pendingMocks()).toEqual([]);
   });
 
   it('requires userId', async () => {
@@ -155,7 +126,7 @@ describe('consent: body', () => {
 
   it('omits fields the caller did not set', async () => {
     const bodies = capture();
-    await client({ sourceId: undefined }).consent.grant({ userId: 'u1' });
+    await client().consent.grant({ userId: 'u1' });
 
     expect(Object.keys(bodies[0]!).sort()).toEqual([
       'action',

@@ -4,13 +4,17 @@ import {
   ORIGIN,
   TRACK_PATH,
   client,
-  feedPath,
+  HOST,
+  SHORT_TOKEN,
   nock,
   setupNock,
   testLogger,
   waitFor,
   postError,
 } from './helpers';
+import { resolveConfig } from '../src/config';
+import { Transport } from '../src/transport';
+import { SourceTokenCredentials } from '../src/source-token';
 
 setupNock();
 
@@ -95,22 +99,30 @@ describe('the error carries only the fields the response actually had', () => {
 });
 
 describe('an empty success body is absent, not an empty string', () => {
+  async function postBody(): Promise<unknown> {
+    const transport = new Transport(
+      resolveConfig({ token: SHORT_TOKEN, host: HOST, logger: testLogger() }),
+      new SourceTokenCredentials(SHORT_TOKEN),
+    );
+    try {
+      return (await transport.post(TRACK_PATH, { track: [] })).body;
+    } finally {
+      transport.destroy();
+    }
+  }
+
   it('leaves body undefined rather than parsing ""', async () => {
     // Attempting JSON.parse('') throws, and the catch falls back to the raw
     // string, so dropping the length check turns "no body" into "".
-    nock(ORIGIN).post(feedPath('f1')).reply(200, '');
-    await expect(
-      client().recommend({ userId: 'u1', feedId: 'f1', fields: ['id'] }),
-    ).resolves.toBeUndefined();
+    nock(ORIGIN).post(TRACK_PATH).reply(200, '');
+    await expect(postBody()).resolves.toBeUndefined();
   });
 
   it('still returns a parsed object when there is one', async () => {
     nock(ORIGIN)
-      .post(feedPath('f1'))
+      .post(TRACK_PATH)
       .reply(200, { items: [{ id: '1' }] });
-    await expect(
-      client().recommend({ userId: 'u1', feedId: 'f1', fields: ['id'] }),
-    ).resolves.toEqual({ items: [{ id: '1' }] });
+    await expect(postBody()).resolves.toEqual({ items: [{ id: '1' }] });
   });
 });
 

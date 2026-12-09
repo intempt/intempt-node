@@ -44,7 +44,12 @@ function runGuard(
 ): { status: number; stdout: string; stderr: string } {
   try {
     const stdout = execFileSync(process.execPath, [SCRIPT], {
-      env: { ...process.env, GUARD_ROOT: root, GUARD_SRC: guardSrc },
+      env: {
+        ...process.env,
+        GUARD_ROOT: root,
+        GUARD_SRC: guardSrc,
+        ...(root === REPO_ROOT ? {} : { GUARD_ALLOW: join(root, 'no-allow.json') }),
+      },
       encoding: 'utf8',
       stdio: 'pipe',
     });

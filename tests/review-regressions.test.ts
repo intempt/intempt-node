@@ -3,6 +3,7 @@ import { Intempt } from '../src';
 import {
   ORIGIN,
   TRACK_PATH,
+  SHORT_TOKEN,
   client,
   feedPath,
   nock,
@@ -128,10 +129,7 @@ describe('regression: destroy() releases the agent actually in use', () => {
     process.env.HTTPS_PROXY = 'http://127.0.0.1:1';
     try {
       const c = Intempt.init({
-        org: 'o',
-        project: 'p',
-        apiKey: 'a.b',
-        sourceId: '1',
+        token: SHORT_TOKEN,
         logger: testLogger(),
       });
       await expect(c.close()).resolves.toEqual({ sent: 0, failed: 0 });

@@ -1,17 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SDK } from '../src';
-import {
-  API_KEY,
-  HOST,
-  ORG,
-  ORIGIN,
-  PROJECT,
-  SOURCE,
-  TRACK_PATH,
-  client,
-  nock,
-  setupNock,
-} from './helpers';
+import { ORIGIN, TRACK_PATH, client, nock, setupNock } from './helpers';
 
 setupNock();
 
@@ -150,32 +138,5 @@ describe('recommend and consent name themselves', () => {
     await expect(client().consent.revoke(undefined as never)).rejects.toThrow(
       /^consent\.revoke: options are required$/,
     );
-  });
-});
-
-describe('the legacy shim names the exact helper that moved', () => {
-  it.each([
-    'chooseExperimentsByGroups',
-    'chooseExperimentsByNames',
-    'choosePersonalizationsByGroups',
-    'choosePersonalizationsByNames',
-  ] as const)('%s names itself, so a caller can find the call site', (method) => {
-    // All four throw the same sentence apart from the method name. Asserting only
-    // the shared part let a mutant swap one name for another undetected, which
-    // would point a caller at a function they never called.
-    const sdk = new SDK(ORG, PROJECT, API_KEY, SOURCE);
-    sdk.v2.setConfig({ host: HOST });
-    expect(() => sdk[method]()).toThrow(new RegExp(`^${method} was removed in 2\\.0\\.`));
-    void sdk.close();
-  });
-
-  it('rejects an unknown consent action with the exact allowed values', async () => {
-    const sdk = new SDK(ORG, PROJECT, API_KEY, SOURCE);
-    sdk.v2.setConfig({ host: HOST });
-    await expect(sdk.consents('p1', 'maybe')).rejects.toThrow(
-      /^consent: action must be 'accept' or 'reject'$/,
-    );
-    expect(nock.pendingMocks()).toEqual([]);
-    await sdk.close();
   });
 });
