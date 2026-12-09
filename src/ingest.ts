@@ -56,14 +56,6 @@ export class Ingest {
     this.#deps = deps;
   }
 
-  /** `/sources/{id}/track` when a sourceId is configured, else `/track`. */
-  #trackPath(): string {
-    const { sourceId } = this.#deps.config();
-    return sourceId
-      ? this.#deps.transport.projectPath(`/sources/${encodeURIComponent(sourceId)}/track`)
-      : this.#deps.transport.projectPath('/track');
-  }
-
   #buildEvent(name: string, options: InternalTrackOptions): WireEvent {
     const item: WirePayloadItem = compact({
       eventId: randomUUID(),
@@ -171,7 +163,7 @@ export class Ingest {
         );
       return { ok: true };
     }
-    const path = this.#trackPath();
+    const path = this.#deps.transport.gatewayPath('track');
     return deliver(
       events,
       () => this.#deps.transport.post(path, { track: events }),

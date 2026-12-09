@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /*
     Portions of this file are adapted from mixpanel-node (lib/utils.js),
     Copyright (c) 2012 Carl Sverre, released under the MIT license.
@@ -106,6 +107,24 @@ export function guardLogger(logger: Logger): Logger {
     warn: guard('warn'),
     error: guard('error'),
   };
+}
+
+/**
+ * C-SDK-VISITOR-KEY: the gateway limiter keys on this header, so it is a digest of the visitor
+ * (userId, else profileId), never the raw id. Undefined when the call carries no visitor.
+ */
+export function visitorHeaders(ids: {
+  userId?: string;
+  profileId?: string;
+}): Record<string, string> | undefined {
+  const id = ids.userId?.trim()
+    ? ids.userId
+    : ids.profileId?.trim()
+      ? ids.profileId
+      : undefined;
+  return id === undefined
+    ? undefined
+    : { 'X-Intempt-Session': createHash('sha256').update(id).digest('hex') };
 }
 
 /** Drops keys whose value is `undefined` so they never reach the wire. */

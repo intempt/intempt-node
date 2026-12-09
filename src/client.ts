@@ -1,5 +1,5 @@
 import { mergeConfig, resolveConfig } from './config';
-import { ApiKeyCredentials } from './credentials';
+import { SourceTokenCredentials } from './source-token';
 import { Transport } from './transport';
 import { Batcher } from './batcher';
 import type { FlushResult } from './batcher';
@@ -8,6 +8,7 @@ import { Ingest } from './ingest';
 import { Consent } from './consent';
 import { Ecommerce } from './ecommerce';
 import { Recommend } from './recommend';
+import { ExposureQueue } from './exposure';
 import { Choose } from './choose';
 import type { Choice, ChooseContext, ChooseOptions } from './choose';
 import { Flags } from './flag-evaluator';
@@ -34,11 +35,12 @@ export class IntemptClient {
   readonly ecommerce: Ecommerce;
   readonly #recommend: Recommend;
   readonly #flags: Flags;
+  readonly #exposures: ExposureQueue;
   readonly #choose: Choose;
 
   constructor(config: IntemptConfig) {
     this.#resolved = resolveConfig(config);
-    const credentials = new ApiKeyCredentials(config.apiKey);
+    const credentials = new SourceTokenCredentials(config?.token);
     this.#transport = new Transport(this.#resolved, credentials);
 
     const configRef = (): ResolvedConfig => this.#resolved;
@@ -76,12 +78,21 @@ export class IntemptClient {
     });
     this.ecommerce = new Ecommerce(this.#ingest);
     this.#recommend = new Recommend({ transport: this.#transport, config: configRef });
-    this.#flags = new Flags({
+    this.#exposures = new ExposureQueue({
       transport: this.#transport,
       config: configRef,
-      keyPrefix: credentials.prefix,
     });
-    this.#choose = new Choose({ transport: this.#transport, config: configRef });
+    this.#flags = new Flags({
+      transport: this.#transport,
+      exposures: this.#exposures,
+      config: configRef,
+      keyPrefix: 'source',
+    });
+    this.#choose = new Choose({
+      transport: this.#transport,
+      exposures: this.#exposures,
+      config: configRef,
+    });
   }
 
   // ---- ingest, lifted to the top level so the common calls stay short ----
@@ -301,15 +312,7 @@ export class IntemptClient {
     patch: Partial<
       Omit<
         IntemptConfig,
-        | 'org'
-        | 'project'
-        | 'apiKey'
-        | 'sourceId'
-        | 'batch'
-        | 'keepAlive'
-        | 'agent'
-        | 'streamAgent'
-        | 'onDeliveryFailure'
+        'token' | 'batch' | 'keepAlive' | 'agent' | 'streamAgent' | 'onDeliveryFailure'
       >
     > & {
       keepAlive?: never;
@@ -373,7 +376,7 @@ export class IntemptClient {
     if (this.#closed) return { sent: 0, failed: 0 };
     const result = this.#batcher ? await this.#batcher.close() : { sent: 0, failed: 0 };
     this.#closed = true;
-    this.#flags.close();
+    await this.#exposures.close();
     this.#transport.destroy();
     return result;
   }
@@ -381,7 +384,7 @@ export class IntemptClient {
 
 export const Intempt = {
   /** Creates a client. Nothing is sent until you call a method. */
-  init(config: IntemptConfig): IntemptClient {
-    return new IntemptClient(config);
+  init(config: IntemptConfig | string): IntemptClient {
+    return new IntemptClient(typeof config === 'string' ? { token: config } : config);
   },
 };

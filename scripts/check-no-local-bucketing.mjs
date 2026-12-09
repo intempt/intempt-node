@@ -28,7 +28,9 @@ const roots = (process.env.GUARD_SRC ?? 'src')
   .split(',')
   .map((d) => d.trim())
   .filter(Boolean);
-const allowPath = join(here, 'no-local-bucketing-allow.json');
+// GUARD_ALLOW lets the test point at a fixture-local allowlist: the repo's own entries would
+// otherwise read as stale against a planted tree and fail every pass case.
+const allowPath = process.env.GUARD_ALLOW ?? join(here, 'no-local-bucketing-allow.json');
 
 const SOURCE = /\.(ts|tsx|js|mjs|cjs|py|php|kt|java|swift)$/;
 const SKIP_DIR =

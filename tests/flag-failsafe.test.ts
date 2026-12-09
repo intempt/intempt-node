@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  FLAG_ALL_PATH,
-  FLAG_EVALUATE_PATH,
-  ORIGIN,
-  client,
-  nock,
-  setupNock,
-  testLogger,
-} from './helpers';
+import { ORIGIN, client, nock, setupNock, testLogger } from './helpers';
 import type { FlagError } from '../src';
 
 setupNock();
@@ -19,7 +11,7 @@ setupNock();
  * No nock interceptor is registered for the refused calls: `disableNetConnect` fails the test if one
  * reaches the wire.
  */
-const ctx = { userId: 'u-1' };
+const ctx = { userId: 'u-1', sessionId: 's-1' };
 
 function hooked() {
   const errors: FlagError[] = [];
@@ -69,17 +61,6 @@ describe('a caller mistake returns the default and never throws', () => {
     await c.close();
   });
 
-  it('a profileId without a configured sourceId is TARGETING_KEY_MISSING', async () => {
-    const c = client({ sourceId: undefined });
-    await expect(
-      c.variationDetail('k', { profileId: 'p-1' }, 'd'),
-    ).resolves.toMatchObject({
-      value: 'd',
-      errorCode: 'TARGETING_KEY_MISSING',
-    });
-    await c.close();
-  });
-
   it('a missing default -> undefined with GENERAL, no request', async () => {
     const { c } = hooked();
     await expect(
@@ -107,7 +88,7 @@ describe('a caller mistake returns the default and never throws', () => {
     expect(w[0]).toContain('"bad key"');
     expect(w[1]).toContain('"other.key"');
     expect(w[2]).toContain('"k"');
-    expect(w[2]).toMatch(/userId, or profileId together with a sourceId/);
+    expect(w[2]).toMatch(/context needs a userId/);
     expect(errors).toEqual([]);
     await c.close();
   });
@@ -140,13 +121,13 @@ describe('a caller mistake returns the default and never throws', () => {
 describe('a failed read carries an error code', () => {
   afterEach(() => nock.cleanAll());
 
-  it('404 "Flag not found" -> FLAG_NOT_FOUND', async () => {
-    nock(ORIGIN).post(FLAG_EVALUATE_PATH).reply(404, { message: 'Flag not found' });
+  it('404 from /v1/choose is a route failure -> GENERAL, not FLAG_NOT_FOUND', async () => {
+    nock(ORIGIN).post('/v1/choose').reply(404, { message: 'Flag not found' });
     const { c, errors } = hooked();
     await expect(c.variationDetail('gone', ctx, false)).resolves.toEqual({
       value: false,
       reason: 'error',
-      errorCode: 'FLAG_NOT_FOUND',
+      errorCode: 'GENERAL',
       error: { key: 'gone', kind: 'bad_request', status: 404 },
     });
     expect(errors).toHaveLength(1);
@@ -154,7 +135,7 @@ describe('a failed read carries an error code', () => {
   });
 
   it.each([400, 500, 503])('status %i -> GENERAL', async (status) => {
-    nock(ORIGIN).post(FLAG_EVALUATE_PATH).reply(status, {});
+    nock(ORIGIN).post('/v1/choose').reply(status, {});
     const { c } = hooked();
     await expect(c.variationDetail('k', ctx, 'd')).resolves.toMatchObject({
       value: 'd',
@@ -164,12 +145,16 @@ describe('a failed read carries an error code', () => {
     await c.close();
   });
 
-  it('a disableExposure read whose key is absent from /flags/all -> FLAG_NOT_FOUND', async () => {
-    nock(ORIGIN).post(FLAG_ALL_PATH).reply(200, { flags: [] });
+  it('a disableExposure read whose key is absent from the served flags -> FLAG_NOT_FOUND', async () => {
+    nock(ORIGIN).post('/v1/choose').reply(200, { choices: [], flags: {} });
     const { c } = hooked();
     await expect(
       c.variationDetail('k', ctx, 'd', { disableExposure: true }),
-    ).resolves.toEqual({ value: 'd', reason: 'error', errorCode: 'FLAG_NOT_FOUND' });
+    ).resolves.toMatchObject({
+      value: 'd',
+      reason: 'error',
+      errorCode: 'FLAG_NOT_FOUND',
+    });
     await c.close();
   });
 });
@@ -185,9 +170,9 @@ describe('flag timeout (S11 #3)', () => {
 
   it('a flag read gives up after flagTimeout, even when timeout is longer', async () => {
     nock(ORIGIN)
-      .post(FLAG_EVALUATE_PATH)
+      .post('/v1/choose')
       .delay(300)
-      .reply(200, { key: 'k', value: 'late' });
+      .reply(200, { choices: [], flags: { k: { value: 'late', valueType: 'string' } } });
     const errors: FlagError[] = [];
     const c = client({
       timeout: 10_000,
@@ -259,7 +244,9 @@ describe('pinned by mutation testing', () => {
   });
 
   it('an answer with no value field keeps the server reason, not a type error', async () => {
-    nock(ORIGIN).post(FLAG_EVALUATE_PATH).reply(200, { key: 'k', reason: 'killed' });
+    nock(ORIGIN)
+      .post('/v1/choose')
+      .reply(200, { choices: [], flags: { k: { reason: 'killed' } } });
     const { c } = hooked();
     await expect(c.variationDetail('k', ctx, false)).resolves.toEqual({
       value: false,
@@ -270,10 +257,14 @@ describe('pinned by mutation testing', () => {
 
   it("an empty reason reads 'off'", async () => {
     nock(ORIGIN)
-      .post(FLAG_EVALUATE_PATH)
-      .reply(200, { key: 'k', value: 'x', reason: '' });
+      .post('/v1/choose')
+      .reply(200, {
+        choices: [],
+        flags: { k: { value: 'x', valueType: 'string', reason: '' } },
+      });
+    nock(ORIGIN).post('/v1/expose').reply(200, { results: [] });
     const { c } = hooked();
-    await expect(c.variationDetail('k', ctx, 'd')).resolves.toEqual({
+    await expect(c.variationDetail('k', ctx, 'd')).resolves.toMatchObject({
       value: 'x',
       reason: 'off',
     });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IntemptApiError } from '../src';
 import {
-  BASIC,
+  SHORT_TOKEN,
   HOST,
   ORIGIN,
   TRACK_PATH,
@@ -14,7 +14,7 @@ import {
 setupNock();
 
 describe('transport: authentication', () => {
-  it('sends the API key as an Authorization: Basic header', async () => {
+  it('sends the source token as an Authorization: Source header', async () => {
     let auth: string | undefined;
     const scope = nock(ORIGIN)
       .post(TRACK_PATH)
@@ -25,13 +25,11 @@ describe('transport: authentication', () => {
 
     await client().track('purchase', { userId: 'u1' });
 
-    expect(auth).toBe(`Basic ${BASIC}`);
+    expect(auth).toBe(`Source ${SHORT_TOKEN}`);
     scope.done();
   });
 
-  it('never puts the API key in the query string', async () => {
-    // The server still accepts ?apiKey= but logs "deprecated and insecure" for
-    // every such request (LegacyApiKeyTranslatorFilter).
+  it('never puts the source token in the query string', async () => {
     let requestPath: string | undefined;
     nock(ORIGIN)
       .post(TRACK_PATH)
@@ -43,8 +41,7 @@ describe('transport: authentication', () => {
     await client().track('purchase', { userId: 'u1' });
 
     expect(requestPath).toBe(TRACK_PATH);
-    expect(requestPath).not.toContain('apiKey');
-    expect(requestPath).not.toContain('api_key');
+    expect(requestPath).not.toContain(SHORT_TOKEN);
     expect(requestPath).not.toContain('?');
   });
 

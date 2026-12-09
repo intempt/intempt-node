@@ -11,21 +11,21 @@
 import http from 'node:http';
 import https from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { ApiKeyCredentials } from './credentials';
+import type { SourceTokenCredentials } from './source-token';
 import type { ResolvedConfig } from './types';
 import { LIB_HEADER, LIB_NAME, LIB_VERSION } from './stamp';
 
-/** Three missed 15 s heartbeats (contract C2): the stream is treated as dead and reopened. */
-export const STREAM_IDLE_MS = 45_000;
+/** No longer thrown since 6.1.0 (every call has a route); the export stays so existing `instanceof` checks compile. */
+export class IntemptRouteUnavailableError extends Error {
+  readonly call: string;
 
-export interface StreamHandlers {
-  onOpen(): void;
-  onMessage(event: string, data: string): void;
-  onClose(): void;
-}
-
-export interface StreamHandle {
-  close(): void;
+  constructor(call: string) {
+    super(
+      `${call}: no route for the source token yet; this call is not available in this version`,
+    );
+    this.name = 'IntemptRouteUnavailableError';
+    this.call = call;
+  }
 }
 
 /** A non-2xx response, or a transport failure with no response at all. */
@@ -36,6 +36,11 @@ export class IntemptApiError extends Error {
   readonly cause?: unknown;
   /** The request ran past `timeout`. Without it a timeout reads like any other status-less failure. */
   readonly timedOut: boolean;
+  /**
+   * No byte of the request left the machine (connection refused, DNS failure, connect timeout), so
+   * resending cannot duplicate it. False when the socket was reused or had connected: ambiguous.
+   */
+  readonly unreached: boolean;
 
   constructor(
     message: string,
@@ -45,6 +50,7 @@ export class IntemptApiError extends Error {
       retryAfterMs?: number;
       cause?: unknown;
       timedOut?: boolean;
+      unreached?: boolean;
     } = {},
   ) {
     super(message);
@@ -60,6 +66,7 @@ export class IntemptApiError extends Error {
     this.retryAfterMs = detail.retryAfterMs;
     this.cause = detail.cause;
     this.timedOut = detail.timedOut === true;
+    this.unreached = detail.unreached === true;
   }
 
   /** True for statuses worth retrying: 408, 429, and any 5xx. */
@@ -109,11 +116,11 @@ function parseRetryAfter(value: string | undefined): number | undefined {
  */
 export class Transport {
   #config: ResolvedConfig;
-  readonly #credentials: ApiKeyCredentials;
+  readonly #credentials: SourceTokenCredentials;
   readonly #agents: { http: http.Agent; https: https.Agent } | null;
   readonly #proxyAgent: HttpsProxyAgent<string> | null;
 
-  constructor(config: ResolvedConfig, credentials: ApiKeyCredentials) {
+  constructor(config: ResolvedConfig, credentials: SourceTokenCredentials) {
     this.#config = config;
     this.#credentials = credentials;
 
@@ -149,17 +156,19 @@ export class Transport {
     this.#config = config;
   }
 
-  /** `/v1/{org}/projects/{project}` plus the given suffix. */
-  projectPath(suffix: string): string {
-    const { path, org, project } = this.#config;
-    return `${path}/v1/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}${suffix}`;
+  /** The gateway's per-call short route for the source token, e.g. `track` -> `/v1/track`. */
+  gatewayPath(route: string): string {
+    return `${this.#config.path}/v1/${route}`;
   }
 
   /** `timeout` overrides the client-wide one for this request: flag reads use `flagTimeout`. */
   async post<T = unknown>(
     path: string,
     body: unknown,
-    { timeout = this.#config.timeout }: { timeout?: number } = {},
+    {
+      timeout = this.#config.timeout,
+      headers,
+    }: { timeout?: number; headers?: Record<string, string> } = {},
   ): Promise<TransportResponse<T>> {
     const payload = Buffer.from(JSON.stringify(body), 'utf8');
     const requestLib = this.#config.protocol === 'https' ? https : http;
@@ -183,6 +192,7 @@ export class Transport {
         'Content-Length': payload.byteLength,
         Authorization: this.#credentials.toAuthorizationHeader(),
         [LIB_HEADER]: `${LIB_NAME}/${LIB_VERSION}`,
+        ...headers,
       },
     };
     if (this.#config.port !== undefined) {
@@ -222,6 +232,9 @@ export class Transport {
       };
 
       let responded = false;
+      // A reused keep-alive socket may already have carried the request, so only a fresh socket that
+      // never connected proves nothing was sent.
+      let connected = true;
       const request = requestLib.request(options, (res) => {
         responded = true;
         const chunks: Buffer[] = [];
@@ -256,11 +269,20 @@ export class Transport {
         });
       });
 
+      request.on('socket', (socket) => {
+        if (socket.connecting) {
+          connected = false;
+          socket.once('connect', () => {
+            connected = true;
+          });
+        }
+      });
+
       request.on('timeout', () => {
         request.destroy(
           new IntemptApiError(
             `Intempt API request timed out after ${options.timeout}ms`,
-            { timedOut: true },
+            { timedOut: true, unreached: !connected },
           ),
         );
       });
@@ -273,6 +295,7 @@ export class Transport {
         const message = error instanceof Error ? error.message : String(error);
         const failure = new IntemptApiError(`Intempt API request failed: ${message}`, {
           cause: error,
+          unreached: !connected && !responded,
         });
         const code = (error as { code?: unknown } | null)?.code;
         if (
@@ -300,91 +323,6 @@ export class Transport {
       request.write(payload);
       request.end();
     });
-  }
-
-  /**
-   * A long-lived GET read as server-sent events. `onClose` fires exactly once, for a refused
-   * status, a socket error, an idle stream (no bytes, heartbeat comments included, for
-   * STREAM_IDLE_MS) or the server ending it; `close()` ends it without firing `onClose`.
-   */
-  openStream(path: string, handlers: StreamHandlers): StreamHandle {
-    const requestLib = this.#config.protocol === 'https' ? https : http;
-    const agent: http.Agent =
-      this.#config.streamAgent ??
-      this.#config.agent ??
-      this.#proxyAgent ??
-      this.#agents![this.#config.protocol];
-    const options: http.RequestOptions = {
-      host: this.#config.host,
-      method: 'GET',
-      path,
-      agent,
-      headers: {
-        Accept: 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Authorization: this.#credentials.toAuthorizationHeader(),
-        [LIB_HEADER]: `${LIB_NAME}/${LIB_VERSION}`,
-      },
-    };
-    if (this.#config.port !== undefined) {
-      options.port = this.#config.port;
-    }
-
-    let finished = false;
-    let idle: NodeJS.Timeout | undefined;
-    const finish = (notify: boolean): void => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(idle);
-      request.destroy();
-      if (notify) handlers.onClose();
-    };
-    const armIdle = (): void => {
-      clearTimeout(idle);
-      idle = setTimeout(() => finish(true), STREAM_IDLE_MS);
-      idle.unref();
-    };
-
-    const request = requestLib.request(options, (res) => {
-      if (res.statusCode !== 200) {
-        this.#config.logger.debug(`[intempt] flag stream refused with ${res.statusCode}`);
-        res.resume();
-        finish(true);
-        return;
-      }
-      res.setEncoding('utf8');
-      armIdle();
-      handlers.onOpen();
-      let buffer = '';
-      let event = '';
-      let data: string[] = [];
-      res.on('data', (chunk: string) => {
-        armIdle();
-        buffer += chunk;
-        let at: number;
-        while ((at = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, at).replace(/\r$/, '');
-          buffer = buffer.slice(at + 1);
-          if (line === '') {
-            if (data.length > 0) handlers.onMessage(event || 'message', data.join('\n'));
-            event = '';
-            data = [];
-          } else if (line.startsWith('event:')) {
-            event = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            data.push(line.slice(5).replace(/^ /, ''));
-          }
-        }
-      });
-      res.on('end', () => finish(true));
-      res.on('error', () => finish(true));
-    });
-    request.on('error', () => finish(true));
-    // A stream that never ends must not keep the process alive: the idle timer is unref'd, the
-    // socket is what would still pin the event loop after one flag read.
-    request.on('socket', (socket) => socket.unref());
-    request.end();
-    return { close: () => finish(false) };
   }
 
   /** Releases keep-alive sockets so a process can exit promptly. */

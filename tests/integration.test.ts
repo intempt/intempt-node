@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Intempt, SDK, type IntemptClient } from '../src';
+import { Intempt, type IntemptClient, type IntemptConfig } from '../src';
 import type { DeliveryFailure, Logger } from '../src';
 
 // Deliberately NOT importing ./helpers: it loads `nock`, and nock patches
@@ -9,12 +9,10 @@ import type { DeliveryFailure, Logger } from '../src';
 // a nock passthrough, which sends `Connection: close` and ignores the agent — so
 // the keep-alive and concurrency assertions below would silently test nock
 // rather than the SDK. This file must stay nock-free to mean anything.
-const ORG = 'acme';
-const PROJECT = 'web';
+// 24 chars of lowercase Crockford base32, the shape SourceTokenCredentials accepts.
+const TOKEN = '0123456789abcdefghjkmnpq';
 // A real 19-digit snowflake id, past Number.MAX_SAFE_INTEGER.
-const SOURCE = '1841503112918048768';
-const API_KEY = 'pfx0123456789abcdef.sec0123456789abcdef';
-const BASIC = Buffer.from('pfx0123456789abcdef:sec0123456789abcdef').toString('base64');
+const BIG_ID = '1841503112918048768';
 
 function testLogger(): Logger {
   return {
@@ -52,7 +50,7 @@ class TestServer {
   responses: Array<{
     status: number;
     body?: string;
-    headers?: http.OutgoingHttpHeaders;
+    headers?: Record<string, string>;
     delayMs?: number;
   }> = [];
 
@@ -126,12 +124,9 @@ afterAll(async () => {
   await server.stop();
 });
 
-function realClient(overrides: Record<string, unknown> = {}): IntemptClient {
+function realClient(overrides: Partial<IntemptConfig> = {}): IntemptClient {
   return Intempt.init({
-    org: ORG,
-    project: PROJECT,
-    apiKey: API_KEY,
-    sourceId: SOURCE,
+    token: TOKEN,
     host: server.host,
     protocol: 'http',
     logger: testLogger(),
@@ -150,39 +145,36 @@ describe('over a real socket: request framing', () => {
     expect(server.requests).toHaveLength(1);
     const req = server.requests[0]!;
     expect(req.method).toBe('POST');
-    expect(req.url).toBe(`/v1/${ORG}/projects/${PROJECT}/sources/${SOURCE}/track`);
+    expect(req.url).toBe('/v1/track');
     expect(req.headers['content-type']).toBe('application/json');
     expect(Number(req.headers['content-length'])).toBeGreaterThan(0);
-    expect(req.headers.authorization).toBe(`Basic ${BASIC}`);
+    expect(req.headers.authorization).toBe(`Source ${TOKEN}`);
     expect(req.headers['x-intempt-lib']).toMatch(/^intempt-node\/\d+\.\d+\.\d+/);
     expect(req.body).toMatchObject({
       track: [{ name: 'purchase', payload: [{ userId: 'u1', data: { total: 99.99 } }] }],
     });
   });
 
-  it('sends a decodable credential the server can verify', async () => {
+  it('sends a credential the server can verify', async () => {
     server.reset();
     const c = realClient();
     await c.track('purchase', { userId: 'u1' });
     await c.close();
 
-    // Decode exactly as a server would, to prove the framing is real.
+    // Parse the header exactly as a server would, to prove the framing is real.
     const header = String(server.requests[0]!.headers.authorization);
     const [scheme, value] = header.split(' ');
-    expect(scheme).toBe('Basic');
-    const [prefix, secret] = Buffer.from(String(value), 'base64')
-      .toString('utf8')
-      .split(':');
-    expect(`${prefix}.${secret}`).toBe(API_KEY);
+    expect(scheme).toBe('Source');
+    expect(value).toBe(TOKEN);
   });
 
-  it('never puts the key in the request line', async () => {
+  it('never puts the token in the request line', async () => {
     server.reset();
     const c = realClient();
     await c.track('purchase', { userId: 'u1' });
     await c.close();
 
-    expect(server.requests[0]!.url).not.toContain('apiKey');
+    expect(server.requests[0]!.url).not.toContain(TOKEN);
     expect(server.requests[0]!.url).not.toContain('?');
   });
 });
@@ -276,10 +268,7 @@ describe('over a real socket: a dead connection always settles the promise', () 
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
     const { port } = srv.address() as AddressInfo;
     const c = Intempt.init({
-      org: ORG,
-      project: PROJECT,
-      apiKey: API_KEY,
-      sourceId: SOURCE,
+      token: TOKEN,
       host: `127.0.0.1:${port}`,
       protocol: 'http',
       timeout: 30_000,
@@ -331,7 +320,7 @@ describe('over a real socket: reads', () => {
     });
 
     expect(feed).toEqual({ items: [{ id: 7 }] });
-    expect(server.requests[0]!.url).toBe(`/v1/${ORG}/projects/${PROJECT}/feeds/848/data`);
+    expect(server.requests[0]!.url).toBe('/v1/feeds/848/data');
     expect(server.requests[0]!.body).toMatchObject({ id: 'u1', type: 'user' });
     await c.close();
   });
@@ -362,6 +351,7 @@ describe('over a real socket: consent wire format', () => {
     const c = realClient();
     await c.consent.grant({ userId: 'u1', category: 'marketing' });
 
+    expect(server.requests[0]!.url).toBe('/v1/consents/data');
     const body = server.requests[0]!.body as Record<string, unknown>;
     const ts = body.timestamp as number;
 
@@ -374,23 +364,17 @@ describe('over a real socket: consent wire format', () => {
     await c.close();
   });
 
-  it('carries the 19-digit source id unrounded when identified by profileId', async () => {
-    // sourceId is only sent on the profileId-identified path, and profileId is
-    // reachable only through the deprecated 1.x shim — it is deliberately absent
-    // from the v2 option types. So the shim is what exercises this, and going
-    // through it is also what proves the shim still reaches the same wire format.
+  it('carries the 19-digit user id unrounded', async () => {
     server.reset();
-    const sdk = new SDK(ORG, PROJECT, API_KEY, SOURCE);
-    sdk.v2.setConfig({ host: server.host, protocol: 'http' });
-
-    await sdk.consents('p-real', 'accept');
+    const c = realClient();
+    await c.consent.grant({ userId: BIG_ID, category: 'marketing' });
 
     const raw = JSON.stringify(server.requests[0]!.body);
-    // A string, not a number: Number(SOURCE) would round the last two digits.
-    expect(raw).toContain(`"sourceId":"${SOURCE}"`);
-    expect(raw).not.toContain(`"sourceId":${SOURCE}`);
+    // A string, not a number: Number(BIG_ID) would round the last two digits.
+    expect(raw).toContain(`"userId":"${BIG_ID}"`);
+    expect(raw).not.toContain(`"userId":${BIG_ID}`);
 
-    await sdk.close();
+    await c.close();
   });
 });
 
@@ -437,13 +421,10 @@ describe('over a real socket: a stale keep-alive socket (R5)', () => {
     return { srv, seen, mode, host: `127.0.0.1:${port}`, stop };
   }
 
-  function clientFor(host: string, extra: Record<string, unknown> = {}) {
+  function clientFor(host: string, extra: Partial<IntemptConfig> = {}) {
     const failures: DeliveryFailure[] = [];
     const c = Intempt.init({
-      org: ORG,
-      project: PROJECT,
-      apiKey: API_KEY,
-      sourceId: SOURCE,
+      token: TOKEN,
       host,
       protocol: 'http',
       logger: testLogger(),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ORIGIN, SOURCE, client, feedPath, nock, setupNock } from './helpers';
+import { ORIGIN, client, feedPath, nock, setupNock } from './helpers';
 
 setupNock();
 
@@ -33,7 +33,6 @@ describe('recommend: the feeds API identifies by {id, type}', () => {
     expect(bodies[0]).toEqual({
       id: 'luishart@inbox.example',
       type: 'user',
-      sourceId: SOURCE,
       fields: ['id', 'title'],
       limit: 3,
     });

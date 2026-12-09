@@ -1,6 +1,6 @@
 {
   "name": "intempt-nodejs-sdk",
-  "version": "5.0.0",
+  "version": "6.1.1",
   "description": "Server-side Node.js client for the Intempt platform: data in, decisions out.",
   "keywords": [
     "intempt",

@@ -1,5 +1,5 @@
 import type { RecommendOptions, ResolvedConfig } from './types';
-import { compact } from './utils';
+import { compact, visitorHeaders } from './utils';
 import type { Transport } from './transport';
 
 export interface RecommendDeps {
@@ -54,21 +54,20 @@ export class Recommend {
       );
     }
 
-    const { sourceId } = this.#deps.config();
     const body = compact({
       id: userId ?? accountId,
       type: userId ? 'user' : 'account',
-      sourceId,
       fields: options.fields,
       limit: options.limit,
       productId: options.productId,
     });
 
     const response = await this.#deps.transport.post(
-      this.#deps.transport.projectPath(
-        `/feeds/${encodeURIComponent(options.feedId)}/data`,
+      this.#deps.transport.gatewayPath(
+        `feeds/${encodeURIComponent(options.feedId)}/data`,
       ),
       body,
+      { headers: visitorHeaders({ userId }) },
     );
     return response.body;
   }

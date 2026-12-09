@@ -23,15 +23,8 @@ export interface BatchOptions {
 }
 
 export interface IntemptConfig {
-  org: string;
-  project: string;
-  /** Public API key, in `<prefix>.<secret>` form. */
-  apiKey: string;
-  /**
-   * Ingestion source. When present, events go to `/sources/{sourceId}/track`.
-   * Required by the server for consent records that identify by `profileId`.
-   */
-  sourceId?: string;
+  /** The 24-character source token created with the source. The only credential. Pass it in code only. */
+  token: string;
   host?: string;
   protocol?: 'http' | 'https';
   /** Path prefix before `/v1`. Empty by default. */
@@ -94,9 +87,6 @@ export interface IntemptConfig {
 export interface ResolvedBatchOptions extends Required<BatchOptions> {}
 
 export interface ResolvedConfig {
-  org: string;
-  project: string;
-  sourceId?: string;
   host: string;
   port?: number;
   protocol: 'http' | 'https';
