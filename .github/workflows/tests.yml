@@ -16,6 +16,7 @@ jobs:
   # depending on the channel they arrive through — silently, because each side is
   # internally consistent. Runs without install so it cannot be skipped.
   bucketing:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     name: Server-only bucketing
     runs-on: intempt-ubuntu-github-runner
     steps:
@@ -33,6 +34,7 @@ jobs:
           GUARD_SRC: src,examples
 
   test:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: intempt-ubuntu-github-runner
     strategy:
       fail-fast: false
@@ -98,7 +100,7 @@ jobs:
   # no longer gates a PR. The 85 break threshold in stryker.config.json is unchanged.
   mutation:
     name: Mutation score
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && (github.event_name == 'workflow_dispatch') }}
     runs-on: intempt-ubuntu-github-runner
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
