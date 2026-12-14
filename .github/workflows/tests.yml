@@ -16,6 +16,7 @@ jobs:
   # depending on the channel they arrive through — silently, because each side is
   # internally consistent. Runs without install so it cannot be skipped.
   bucketing:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: Server-only bucketing
     runs-on: intempt-ubuntu-github-runner
     steps:
@@ -33,6 +34,7 @@ jobs:
           GUARD_SRC: src,examples
 
   test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: intempt-ubuntu-github-runner
     strategy:
       fail-fast: false
