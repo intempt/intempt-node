@@ -107,7 +107,7 @@ describe('choose() reply', () => {
     expect(out[0]).not.toHaveProperty('reason');
   });
 
-  it('keeps variantId, experienceId and reason when the server sends them', async () => {
+  it('keeps variantId, experienceId, variantKey and reason when the server sends them', async () => {
     capture({
       choices: [
         {
@@ -116,6 +116,7 @@ describe('choose() reply', () => {
           body: 1,
           experienceId: 9220,
           variantId: 4,
+          variantKey: 'hero-key-1',
           reason: 'assigned',
         },
       ],
@@ -131,9 +132,83 @@ describe('choose() reply', () => {
         body: 1,
         experienceId: 9220,
         variantId: 4,
+        variantKey: 'hero-key-1',
         reason: 'assigned',
       },
     ]);
+  });
+
+  it('forwards the served variantKey into the exposure item', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    capture({
+      choices: [
+        {
+          name: 'hero',
+          body: 1,
+          experienceId: 9220,
+          variantId: 4,
+          variantKey: 'hero-key-1',
+        },
+      ],
+    });
+    nock(ORIGIN)
+      .persist()
+      .post('/v1/expose')
+      .reply(200, function (_u, body) {
+        bodies.push(body as Record<string, unknown>);
+        return { results: [] };
+      });
+    const c = client();
+    const out = await c.choose({ userId: 'u-1' }, { names: ['hero'] });
+    void out[0]?.body;
+    await c.close();
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.exposures).toEqual([
+      { experienceId: 9220, variantId: 4, variantKey: 'hero-key-1' },
+    ]);
+    nock.cleanAll();
+  });
+
+  it('keeps the exposure shape when the choice has no variantKey', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    capture({
+      choices: [{ name: 'hero', body: 1, experienceId: 9220, variantId: 4 }],
+    });
+    nock(ORIGIN)
+      .persist()
+      .post('/v1/expose')
+      .reply(200, function (_u, body) {
+        bodies.push(body as Record<string, unknown>);
+        return { results: [] };
+      });
+    const c = client();
+    const out = await c.choose({ userId: 'u-1' }, { names: ['hero'] });
+    void out[0]?.body;
+    await c.close();
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.exposures).toEqual([{ experienceId: 9220, variantId: 4 }]);
+    nock.cleanAll();
+  });
+
+  it('exposes nothing for a control or id-less choice', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    capture({ choices: [{ name: 'ctrl', body: 1 }] });
+    nock(ORIGIN)
+      .persist()
+      .post('/v1/expose')
+      .reply(200, function (_u, body) {
+        bodies.push(body as Record<string, unknown>);
+        return { results: [] };
+      });
+    const c = client();
+    const out = await c.choose({ userId: 'u-1' }, { names: ['ctrl'] });
+    void out[0]?.body;
+    await c.close();
+
+    expect(bodies).toHaveLength(0);
+    nock.cleanAll();
   });
 
   it('ignores unserved', async () => {
