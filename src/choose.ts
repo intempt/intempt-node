@@ -27,7 +27,7 @@ export interface ChooseOptions {
  * One served experience or personalization. Production choose-api returns only `name` (the selector
  * name), `group` and `body`; `experienceId` and `variantId` come with every choice per plan.md
  * Decisions 6 Dec item 30 (UNVERIFIED until the audience-service change lands) and `reason` only on
- * builds that send it.
+ * builds that send it. `variantKey` is the served variant's key, sent back on expose.
  */
 export interface Choice {
   name: string;
@@ -35,6 +35,7 @@ export interface Choice {
   body: unknown;
   experienceId?: number;
   variantId?: number;
+  variantKey?: string;
   reason?: string;
 }
 
@@ -100,15 +101,25 @@ export class Choose {
       const experienceId =
         typeof row.experienceId === 'number' ? row.experienceId : undefined;
       const variantId = typeof row.variantId === 'number' ? row.variantId : undefined;
+      const variantKey = typeof row.variantKey === 'string' ? row.variantKey : undefined;
       const choice: Choice = compact({
         name,
         group: typeof row.group === 'string' ? row.group : undefined,
         body: undefined as unknown,
         experienceId,
         variantId,
+        variantKey,
         reason: typeof row.reason === 'string' ? row.reason : undefined,
       });
-      this.#exposeOnRead(choice, row.body, context, options, experienceId, variantId);
+      this.#exposeOnRead(
+        choice,
+        row.body,
+        context,
+        options,
+        experienceId,
+        variantId,
+        variantKey,
+      );
       return [choice];
     });
   }
@@ -125,6 +136,7 @@ export class Choose {
     options: ChooseOptions,
     experienceId: number | undefined,
     variantId: number | undefined,
+    variantKey: string | undefined,
   ): void {
     let pending =
       options.disableExposure !== true &&
@@ -144,7 +156,11 @@ export class Choose {
               }),
               sessionId: context.sessionId,
             },
-            { experienceId: experienceId as number, variantId: variantId as number },
+            {
+              experienceId: experienceId as number,
+              variantId: variantId as number,
+              ...(variantKey !== undefined ? { variantKey } : {}),
+            },
           );
         }
         return body;
