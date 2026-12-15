@@ -190,6 +190,37 @@ describe('config: setConfig', () => {
     );
     expect(() => c.setConfig({ logger: {} as never })).toThrow(/missing/);
   });
+
+  it('rejects removed options on patch instead of silently dropping them', () => {
+    const c = client();
+    for (const option of ['org', 'project', 'apiKey', 'sourceId'] as const) {
+      const patch = { [option]: 'x' } as never;
+      expect(() => c.setConfig(patch)).toThrow(TypeError);
+      expect(() => c.setConfig(patch)).toThrow(
+        new TypeError(
+          `setConfig: "${option}" is no longer supported; pass only the source token`,
+        ),
+      );
+    }
+  });
+
+  it('keeps the init removed-option message', () => {
+    for (const option of ['org', 'project', 'apiKey', 'sourceId'] as const) {
+      const config = { token: SHORT_TOKEN, [option]: 'x' } as never;
+      expect(() => Intempt.init(config)).toThrow(
+        new TypeError(
+          `Intempt.init: "${option}" is no longer supported; pass only the source token`,
+        ),
+      );
+    }
+  });
+
+  it('still applies a valid patch after the removed-option guard', () => {
+    const c = client();
+    c.setConfig({ timeout: 5_000, debug: true });
+    expect(c.config.timeout).toBe(5_000);
+    expect(c.config.debug).toBe(true);
+  });
 });
 
 describe('config: path prefix', () => {
