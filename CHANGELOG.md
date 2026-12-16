@@ -3,6 +3,18 @@
 All notable changes to this package are documented here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [6.2.0] - 2026-12-16
+
+### Added
+
+- `choose` reads `variantKey` from each `/v1/choose` row (string only) and puts it on the choice; the
+  exposure item sends `variantKey` with `variantId` when present. A row without it sends the same item as before.
+
+### Fixed
+
+- `setConfig({ org | project | apiKey | sourceId })` now throws the same `TypeError` as `init` instead of
+  silently ignoring the removed option.
+
 ## [6.1.0] - 2026-12-06
 
 ### Changed

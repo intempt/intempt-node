@@ -68,17 +68,24 @@ function splitHost(host: string): { host: string; port?: number } {
 
 const REMOVED_OPTIONS = ['org', 'project', 'apiKey', 'sourceId'] as const;
 
+function assertNoRemovedOptions(
+  options: object,
+  where: 'Intempt.init' | 'setConfig',
+): void {
+  for (const option of REMOVED_OPTIONS) {
+    if ((options as unknown as Record<string, unknown>)[option] !== undefined) {
+      throw new TypeError(
+        `${where}: "${option}" is no longer supported; pass only the source token`,
+      );
+    }
+  }
+}
+
 export function resolveConfig(config: IntemptConfig): ResolvedConfig {
   if (!config || typeof config !== 'object') {
     throw new TypeError('Intempt.init requires the source token');
   }
-  for (const option of REMOVED_OPTIONS) {
-    if ((config as unknown as Record<string, unknown>)[option] !== undefined) {
-      throw new TypeError(
-        `Intempt.init: "${option}" is no longer supported; pass only the source token`,
-      );
-    }
-  }
+  assertNoRemovedOptions(config, 'Intempt.init');
 
   const rawLogger = config.logger ?? console;
   assertLogger(rawLogger);
@@ -173,6 +180,8 @@ export function mergeConfig(
       );
     }
   }
+  // After the fixed-option checks so a patch carrying both keeps the existing error first.
+  assertNoRemovedOptions(patch, 'setConfig');
 
   if (patch.logger !== undefined) {
     assertLogger(patch.logger);
