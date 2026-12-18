@@ -27,15 +27,15 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22'
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           cache: npm
 
       - run: npm ci
 
       # OIDC trusted publishing needs a recent npm CLI (support landed in
-      # npm 11.5+); the version bundled with setup-node's node-version: '22'
-      # predates that. Same fix as packages/mcp in the cli repo, same reason:
+      # npm 11.5+), and the npm bundled with Node is not guaranteed to be new
+      # enough. Same fix as packages/mcp in the cli repo, same reason:
       # npm's bypass-2FA-token deprecation (gh.io/npm-gat-bypass2fa-deprecation)
       # closed the token-based path for CI publishing entirely.
       - run: npm install -g npm@latest
