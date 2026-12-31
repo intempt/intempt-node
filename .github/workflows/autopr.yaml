@@ -18,7 +18,7 @@ jobs:
           fetch-depth: 0
 
       - name: Run the Action
-        uses: devops-infra/action-pull-request@e66e2ba93519dc63b9884a26e620e2fd0cffab2c # v0.5.5
+        uses: devops-infra/action-pull-request@35138b6e085d182e426f4b2569b7f359bd13a84f # v1.4.2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           source_branch: staging
